@@ -136,3 +136,13 @@ func TestReadTitleHandlesLinesOver64KB(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestListSessionsSkipsDotfiles(t *testing.T) {
+	dir := t.TempDir()
+	writeSession(t, dir, idA, t0, `{"type":"ai-title","aiTitle":"x"}`)
+	writeSession(t, dir, ".cms-123", t0, `{"type":"ai-title","aiTitle":"tmp"}`)
+	ss, err := listSessions(dir)
+	if err != nil || len(ss) != 1 || ss[0].ID != idA {
+		t.Fatalf("%+v %v", ss, err)
+	}
+}

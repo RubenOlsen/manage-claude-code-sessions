@@ -135,7 +135,7 @@ func executeMove(p movePlan) (badLines int, err error) {
 		return 0, err
 	}
 	if _, err := os.Stat(srcSide); err == nil {
-		if err := os.CopyFS(dstSide, os.DirFS(srcSide)); err != nil {
+		if err := copyTree(srcSide, dstSide); err != nil {
 			cleanup()
 			return 0, err
 		}
@@ -282,4 +282,62 @@ func confirm(prompt string, in io.Reader, out io.Writer) bool {
 		return true
 	}
 	return false
+}
+
+// copyTree copies the folder src to dst (which must not exist), keeping file and folder
+// modes and copying symlinks as links.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			if err := os.Mkdir(target, 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm())
+		case d.Type()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		case d.Type().IsRegular():
+			return copyFile(path, target, info.Mode().Perm())
+		default:
+			return fmt.Errorf("cannot copy %s: not a file, folder or symlink", path)
+		}
+	})
+}
+
+// copyFile copies a regular file and sets mode on the copy.
+func copyFile(src, dst string, mode fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

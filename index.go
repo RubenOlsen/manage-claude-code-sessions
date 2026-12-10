@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 const indexFile = "sessions-index.json"
@@ -26,7 +27,9 @@ func readIndexFile(path string) (v map[string]any, exists bool, err error) {
 	return v, true, nil
 }
 
-// writeIndexFile writes v as two-space indented JSON with a trailing newline, keeping the file mode.
+// writeIndexFile writes v as two-space indented JSON with a trailing newline. It writes a
+// temp file in the same folder and renames it over path, keeping path's mode, so a crash
+// never leaves a half-written index.
 func writeIndexFile(path string, v map[string]any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -36,7 +39,23 @@ func writeIndexFile(path string, v map[string]any) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	return os.WriteFile(path, append(b, '\n'), mode)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cms-index-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // findIndexEntry returns the entry for sessionID in the index at indexPath without changing it.

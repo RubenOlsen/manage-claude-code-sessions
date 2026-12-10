@@ -295,3 +295,46 @@ func TestRunMoveAcceptsFlagsAfterArgs(t *testing.T) {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
 	}
 }
+
+func TestExecuteMoveKeepsSideFolderModes(t *testing.T) {
+	f := newMoveFixture(t)
+	side := filepath.Join(f.srcDir, idA)
+	os.Chmod(filepath.Join(side, "tool-results", "r.txt"), 0o600)
+	os.Chmod(filepath.Join(side, "tool-results"), 0o700)
+	os.Symlink("r.txt", filepath.Join(side, "tool-results", "link"))
+	p, _ := planMove(f.root, f.src, "1", f.dst)
+	if _, err := executeMove(p); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(f.dstDir, idA, "tool-results")
+	if info, _ := os.Stat(filepath.Join(moved, "r.txt")); info == nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v", info)
+	}
+	if info, _ := os.Stat(moved); info == nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", info)
+	}
+	if target, err := os.Readlink(filepath.Join(moved, "link")); err != nil || target != "r.txt" {
+		t.Fatalf("symlink %q %v", target, err)
+	}
+}
+
+func TestExecuteMoveFailedDeleteSaysBothExist(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newMoveFixture(t)
+	os.RemoveAll(filepath.Join(f.srcDir, idA))
+	p, _ := planMove(f.root, f.src, "1", f.dst)
+	os.Chmod(f.srcDir, 0o500)
+	defer os.Chmod(f.srcDir, 0o755)
+	_, err := executeMove(p)
+	if err == nil || !strings.Contains(err.Error(), "both exist") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := os.Stat(f.file); err != nil {
+		t.Fatal("original gone")
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, idA+".jsonl")); err != nil {
+		t.Fatal("copy gone")
+	}
+}

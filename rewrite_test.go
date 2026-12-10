@@ -106,3 +106,39 @@ func TestLineHasStalePathIgnoresNewPathContainingOld(t *testing.T) {
 		t.Fatal("real stale path missed")
 	}
 }
+
+func TestRewriteLineEscapedBackslashBeforeQuote(t *testing.T) {
+	line := []byte(`{"a":"x\\","b":"/Users/alice/src/f","c":"q\\\"/Users/alice/src"}`)
+	want := `{"a":"x\\","b":"/Users/alice/dst/f","c":"q\\\"/Users/alice/dst"}`
+	out, ok := rewriteLine(line, oldP, newP)
+	if !ok || string(out) != want {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestRewriteLineKeepsLoneSurrogateAndOtherEscapesInChangedLiteral(t *testing.T) {
+	line := []byte(`{"m":"\ud800 é \/Users\/alice\/src\/x \n"}`)
+	want := `{"m":"\ud800 é /Users/alice/dst\/x \n"}`
+	out, ok := rewriteLine(line, oldP, newP)
+	if !ok || string(out) != want {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestRewriteLineKeepsInvalidUTF8InChangedLiteral(t *testing.T) {
+	line := []byte("{\"m\":\"\xff /Users/alice/src/x\"}")
+	want := "{\"m\":\"\xff /Users/alice/dst/x\"}"
+	out, ok := rewriteLine(line, oldP, newP)
+	if !ok || string(out) != want {
+		t.Fatalf("%q", out)
+	}
+}
+
+func TestRewriteLineNonASCIIPath(t *testing.T) {
+	line := []byte(`{"cwd":"/Users/åse/src/x","b":"/Users/åse/src"}`)
+	want := `{"cwd":"/Users/alice/dst/x","b":"/Users/alice/dst"}`
+	out, ok := rewriteLine(line, "/Users/åse/src", newP)
+	if !ok || string(out) != want {
+		t.Fatalf("%s", out)
+	}
+}

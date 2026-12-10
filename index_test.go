@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,5 +79,30 @@ func TestAddIndexEntryAbsentFileIsNoop(t *testing.T) {
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatalf("index created: %v", err)
+	}
+}
+
+func TestWriteIndexFileReplacesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	p := writeIndex(t, dir, map[string]any{"sessionId": idB})
+	os.Chmod(p, 0o600)
+	before, _ := os.ReadFile(p)
+	reader, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := addIndexEntry(p, map[string]any{"sessionId": idA}); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := io.ReadAll(reader)
+	if string(old) != string(before) {
+		t.Fatalf("open reader saw a rewritten file: %q", old)
+	}
+	if info, _ := os.Stat(p); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, ".*")); len(files) != 0 {
+		t.Fatalf("temp files left: %v", files)
 	}
 }

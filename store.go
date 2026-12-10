@@ -61,7 +61,7 @@ func listSessions(projectDir string) ([]Session, error) {
 	var out []Session
 	for _, e := range entries {
 		name := e.Name()
-		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".jsonl") {
+		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".jsonl") || strings.HasPrefix(name, ".") {
 			continue
 		}
 		info, err := e.Info()
