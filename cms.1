@@ -1,0 +1,125 @@
+.\" ABOUTME: Manual page for cms, the Claude Code session lister and mover.
+.\" ABOUTME: Plain man(7) macros; check with: mandoc -T lint cms.1
+.TH CMS 1 2026-12-10 "cms" "User Commands"
+.SH NAME
+cms \- list and move Claude Code sessions between project folders
+.SH SYNOPSIS
+.B cms list
+.br
+.B cms move
+.RB [ \-y ]
+.RB [ \-\-dry\-run ]
+.I id folder
+.br
+.B cms \-\-version
+.SH DESCRIPTION
+Claude Code keeps each session as a transcript under
+.IR ~/.claude/projects/ ,
+in a folder named after the directory the session was started in.
+A session started in the wrong directory, or left behind when a project
+moves, does not show up in
+.B claude \-\-resume
+from the right place.
+.PP
+.B cms
+lists the sessions of the current directory and moves one of them to
+another project directory, rewriting the project path inside the
+transcript so it resumes cleanly from there.
+.SH COMMANDS
+.TP
+.B list
+Print the sessions of the current directory, newest first by last
+activity.
+Each row shows a row number, the session UUID and a title.
+The title is the name set for the session, else the title Claude
+generated, else the first prompt.
+Rows are cut to the terminal width.
+Sessions started in a subdirectory belong to that subdirectory and are
+not shown.
+.TP
+.B move \fIid folder\fR
+Move one session of the current directory to
+.IR folder ,
+which must exist and may be relative.
+.I id
+is a row number from
+.BR "cms list" ,
+a full session UUID, or the last few characters of one.
+.B cms
+shows the session, the source and target files and the path change,
+then asks for confirmation.
+.IP
+The transcript is copied with every occurrence of the old project path
+replaced, where the path is followed by
+.B /
+or ends the string.
+The copy is checked before the original and its side folder are removed.
+.I sessions\-index.json
+files are updated where they exist.
+The project
+.I memory/
+folder is left alone.
+.SH OPTIONS
+.TP
+.B \-y
+Move without asking.
+.TP
+.B \-\-dry\-run
+Show what would happen and write nothing.
+.TP
+.B \-\-version
+Print the version and exit.
+.SH ENVIRONMENT
+.TP
+.B CLAUDE_PROJECTS_DIR
+Projects store to use instead of
+.IR ~/.claude/projects .
+.SH FILES
+.TP
+.I ~/.claude/projects/<encoded\-dir>/<uuid>.jsonl
+Session transcript.
+.I <encoded\-dir>
+is the absolute directory with every character outside
+.B [a\-zA\-Z0\-9]
+replaced by
+.BR \- .
+.TP
+.I ~/.claude/projects/<encoded\-dir>/<uuid>/
+Side folder with tool results; moved along with the transcript.
+.TP
+.I ~/.claude/projects/<encoded\-dir>/sessions\-index.json
+Session index; the entry moves to the target index if both exist.
+.SH EXIT STATUS
+.TP
+.B 0
+Success, including a declined prompt, a dry run and nothing to do.
+.TP
+.B 1
+An error, such as an unknown session, a missing target folder or a
+failed check.
+.TP
+.B 2
+Bad usage.
+.SH CAVEATS
+Moving the session you are running
+.B cms
+from moves a file that is still being written.
+Claude keeps appending to the old path.
+Don't do that, or exit the session first.
+.PP
+An
+.I id
+made only of digits is read as a row number.
+To pick a session by a suffix such as
+.BR 8014 ,
+give more characters.
+.PP
+A path followed by a space in prose, as in
+.BR "cd /old/dir && ls" ,
+is not rewritten.
+.PP
+Row numbers follow the current sort order, so a new or resumed session
+shifts them.
+Read the confirmation before answering.
+.SH SEE ALSO
+.BR claude (1)
