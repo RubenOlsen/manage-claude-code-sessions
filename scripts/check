@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# ABOUTME: Canonical check for cms: gofmt, go vet and go test.
+# ABOUTME: Exits non-zero on the first failing gate.
+
+set -e
+
+echo "Running gofmt..."
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  echo "ERROR: these files are not formatted:"
+  echo "$unformatted"
+  echo "Run 'gofmt -w .' to fix."
+  exit 1
+fi
+
+echo "Running go vet..."
+go vet ./...
+
+echo "Running go test..."
+go test ./...
+
+echo "All checks passed!"
