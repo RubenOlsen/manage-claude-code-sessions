@@ -13,9 +13,10 @@ func resolveSession(sessions []Session, arg string) (Session, error) {
 	if arg == "" {
 		return Session{}, fmt.Errorf("empty session id")
 	}
-	if n, err := strconv.Atoi(arg); err == nil && isDigits(arg) {
-		if n < 1 || n > len(sessions) {
-			return Session{}, fmt.Errorf("no session with row number %d (folder has %d)", n, len(sessions))
+	if isDigits(arg) {
+		n, err := strconv.Atoi(arg)
+		if err != nil || n < 1 || n > len(sessions) {
+			return Session{}, fmt.Errorf("no session with row number %s (folder has %d)", arg, len(sessions))
 		}
 		return sessions[n-1], nil
 	}

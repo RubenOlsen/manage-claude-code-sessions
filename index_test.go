@@ -115,3 +115,31 @@ func TestWriteIndexFileReplacesAtomically(t *testing.T) {
 		t.Fatalf("temp files left: %v", files)
 	}
 }
+
+func TestMoveIndexEntryNullTargetIsError(t *testing.T) {
+	src := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idA})
+	dst := filepath.Join(t.TempDir(), indexFile)
+	writeFile(t, dst, "null")
+	if _, err := moveIndexEntry(src, dst, idA, "f", "p"); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWriteIndexFileKeepsHTMLAndBigNumbers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), indexFile)
+	writeFile(t, p, `{"entries":[{"sessionId":"x","firstPrompt":"<a>&b","n":9007199254740993}]}`)
+	if err := removeIndexEntry(p, "nope"); err != nil {
+		t.Fatal(err)
+	}
+	v, _, err := readIndexFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIndexFile(p, v); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), `"<a>&b"`) || !strings.Contains(string(b), "9007199254740993") {
+		t.Fatalf("%s", b)
+	}
+}

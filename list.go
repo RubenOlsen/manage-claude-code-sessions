@@ -24,8 +24,8 @@ func runList(stdout, stderr io.Writer) int {
 	for i := range sessions {
 		t, err := readTranscript(sessions[i].Path)
 		if err != nil {
-			fmt.Fprintf(stderr, "cms: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "cms: %v\n", err) // still list it, without a title
+			continue
 		}
 		sessions[i].Title = t.Title
 	}

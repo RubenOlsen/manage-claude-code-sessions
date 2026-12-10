@@ -143,3 +143,16 @@ func TestRewriteLineNonASCIIPath(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+func TestIndexPathNeedsBoundaryBefore(t *testing.T) {
+	for _, s := range []string{"/private/Users/alice/src/x", "a/Users/alice/src", "~/Users/alice/src", "é/Users/alice/src"} {
+		if i := indexPath(s, oldP); i >= 0 {
+			t.Errorf("%q matched at %d", s, i)
+		}
+	}
+	for _, s := range []string{"x /Users/alice/src", "'/Users/alice/src/f'", "“/Users/alice/src", "file:///Users/alice/src/f", "=/Users/alice/src"} {
+		if indexPath(s, oldP) < 0 {
+			t.Errorf("%q did not match", s)
+		}
+	}
+}

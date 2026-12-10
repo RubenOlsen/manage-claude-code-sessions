@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +77,25 @@ func TestRunListUnknownFolderPrintsNothing(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"list"}, nil, &out, &errb); code != 0 || out.Len() != 0 {
 		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}
+
+func TestRunListKeepsGoingPastUnreadableSession(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	t.Setenv("CLAUDE_PROJECTS_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	_, _, dir, err := cwdProjectDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSession(t, dir, idA, t0, `{"type":"custom-title","customTitle":"Readable"}`)
+	bad := writeSession(t, dir, idB, t0.Add(time.Hour), `{}`)
+	os.Chmod(bad, 0o000)
+	var out, errb bytes.Buffer
+	code := run([]string{"list"}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "Readable") || !strings.Contains(out.String(), idB) || errb.Len() == 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
 	}
 }

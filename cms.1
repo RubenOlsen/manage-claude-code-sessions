@@ -52,7 +52,9 @@ then asks for confirmation.
 The transcript is copied with every occurrence of the old project path
 replaced, where the path is followed by
 .B /
-or ends the string.
+or ends the string, and no letter, digit,
+.BR \- ", " _ ", " . " or " ~
+comes right before it.
 The copy is checked before the original and its side folder are removed.
 .I sessions\-index.json
 files are updated where they exist.
@@ -117,6 +119,14 @@ give more characters.
 A path followed by a space in prose, as in
 .BR "cd /old/dir && ls" ,
 is not rewritten.
+.PP
+Folders whose names differ only in
+.B \-
+versus
+.B /
+share one Claude project folder, so
+.B cms
+refuses to move between them.
 .PP
 Row numbers follow the current sort order, so a new or resumed session
 shifts them.

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -297,8 +298,13 @@ func TestExecuteMoveKeepsSideFolderModes(t *testing.T) {
 	side := filepath.Join(f.srcDir, idA)
 	os.Chmod(filepath.Join(side, "tool-results", "r.txt"), 0o600)
 	os.Chmod(filepath.Join(side, "tool-results"), 0o700)
-	os.Symlink("r.txt", filepath.Join(side, "tool-results", "link"))
-	p, _ := planMove(f.srcDir, "1", f.dst)
+	if err := os.Symlink("r.txt", filepath.Join(side, "tool-results", "link")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := planMove(f.srcDir, "1", f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := executeMove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -339,6 +345,79 @@ func TestPlanMoveNoProjectCwdErrors(t *testing.T) {
 	f := newMoveFixture(t)
 	writeSession(t, f.srcDir, idA, t0, `{"type":"user","cwd":"/Users/alice"}`)
 	if _, err := planMove(f.srcDir, "1", f.dst); err == nil || !strings.Contains(err.Error(), "no cwd") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestExecuteMoveCopiesReadOnlySubfolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newMoveFixture(t)
+	ro := filepath.Join(f.srcDir, idA, "ro")
+	writeFile(t, filepath.Join(ro, "f"), "x")
+	os.Chmod(ro, 0o555)
+	t.Cleanup(func() {
+		os.Chmod(ro, 0o755)
+		os.Chmod(filepath.Join(f.dstDir, idA, "ro"), 0o755)
+	})
+	p, err := planMove(f.srcDir, "1", f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = executeMove(p)
+	moved := filepath.Join(f.dstDir, idA, "ro")
+	if b, rerr := os.ReadFile(filepath.Join(moved, "f")); rerr != nil || string(b) != "x" {
+		t.Fatalf("copy: %q %v (move err %v)", b, rerr, err)
+	}
+	if info, _ := os.Stat(moved); info == nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("dir mode %v", info)
+	}
+}
+
+func TestExecuteMoveLeftoverSourceSideFolderIsWarning(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newMoveFixture(t)
+	locked := filepath.Join(f.srcDir, idA, "locked")
+	writeFile(t, locked, "x")
+	// An immutable file can't be removed even by its owner (BSD and macOS chflags).
+	if err := exec.Command("chflags", "uchg", locked).Run(); err != nil {
+		t.Skip("chflags uchg not available")
+	}
+	t.Cleanup(func() { exec.Command("chflags", "nouchg", locked).Run() })
+	var out, errb bytes.Buffer
+	code := run([]string{"move", "-y", "1", f.dst}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "claude --resume") || !strings.Contains(errb.String(), "warning") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+}
+
+func TestExecuteMoveBlankLinesAreNotBad(t *testing.T) {
+	f := newMoveFixture(t)
+	writeSession(t, f.srcDir, idA, t0, `{"type":"user","cwd":"`+f.src+`"}`, ``, `{"cwd":"`+f.src+`"}`)
+	p, err := planMove(f.srcDir, "1", f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad, err := executeMove(p); err != nil || bad != 0 {
+		t.Fatalf("bad=%d err=%v", bad, err)
+	}
+}
+
+func TestPlanMoveSameProjectFolderDifferentPathFails(t *testing.T) {
+	f := newMoveFixture(t)
+	// "a-b" and "a/b" encode alike; build such a twin of the target folder.
+	dash := filepath.Join(filepath.Dir(f.src), "x-y")
+	slash := filepath.Join(filepath.Dir(f.src), "x", "y")
+	os.MkdirAll(dash, 0o755)
+	os.MkdirAll(slash, 0o755)
+	t.Chdir(dash)
+	dir := filepath.Join(f.root, encodePath(dash))
+	writeSession(t, dir, idB, t0, `{"type":"user","cwd":"`+dash+`"}`)
+	_, err := planMove(dir, "1", slash)
+	if err == nil || err == errAlreadyThere || !strings.Contains(err.Error(), "same project folder") {
 		t.Fatalf("%v", err)
 	}
 }

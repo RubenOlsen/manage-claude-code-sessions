@@ -19,6 +19,13 @@ import (
 // errAlreadyThere means the session already belongs to the target folder.
 var errAlreadyThere = errors.New("session already belongs to that folder")
 
+// leftoverError means the move is done but the source side folder could not be removed.
+type leftoverError struct{ err error }
+
+func (e leftoverError) Error() string {
+	return fmt.Sprintf("session moved, but the old side folder could not be removed: %v", e.err)
+}
+
 type movePlan struct {
 	Session Session // Title filled
 	SrcDir  string  // project dir holding the session
@@ -61,8 +68,11 @@ func planMove(srcDir, idArg, target string) (movePlan, error) {
 		DstFile: filepath.Join(dstDir, s.ID+".jsonl"), DstSide: filepath.Join(dstDir, s.ID),
 		OldPath: t.ProjectCwd, NewPath: newPath,
 	}
-	if p.DstDir == p.SrcDir || p.OldPath == newPath {
+	if p.OldPath == newPath {
 		return p, errAlreadyThere
+	}
+	if p.DstDir == p.SrcDir {
+		return movePlan{}, fmt.Errorf("%s and %s share the same project folder %s, cms can't move between them", p.OldPath, newPath, filepath.Base(dstDir))
 	}
 	for _, path := range []string{p.DstFile, p.DstSide} {
 		if _, err := os.Lstat(path); err == nil {
@@ -72,7 +82,8 @@ func planMove(srcDir, idArg, target string) (movePlan, error) {
 	return p, nil
 }
 
-// executeMove carries out p. badLines counts lines that were not valid JSON and were copied as is.
+// executeMove carries out p. badLines counts non-empty lines that were not valid JSON and
+// were copied as is. A leftoverError means the move is done but the source side folder stays.
 // Both index files are read before anything is written. On any error before the original is
 // removed, the source (transcript, side folder and index) is left as it was and the target is
 // cleaned up.
@@ -100,7 +111,7 @@ func executeMove(p movePlan) (badLines int, err error) {
 		if addedToDst {
 			removeIndexEntry(dstIndex, p.Session.ID)
 		}
-		os.RemoveAll(p.DstSide)
+		removeTree(p.DstSide)
 		os.Remove(p.DstFile)
 		if createdDir {
 			os.Remove(p.DstDir)
@@ -128,7 +139,10 @@ func executeMove(p movePlan) (badLines int, err error) {
 	if err := os.Remove(p.Session.Path); err != nil {
 		return badLines, fmt.Errorf("moved copy is in place but the original could not be removed, both exist: %w", err)
 	}
-	return badLines, os.RemoveAll(srcSide)
+	if err := removeTree(srcSide); err != nil {
+		return badLines, leftoverError{err}
+	}
+	return badLines, nil
 }
 
 // writeRewritten writes the rewritten transcript to p.DstFile atomically, verifying each line
@@ -144,7 +158,7 @@ func writeRewritten(p movePlan) (badLines int, err error) {
 		var verr error
 		err := eachLine(in, func(line []byte) {
 			out, ok, rerr := rewriteLine(line, p.OldPath, p.NewPath)
-			if !ok {
+			if !ok && len(line) > 0 {
 				badLines++
 			} else if rerr != nil {
 				verr = fmt.Errorf("verification failed: %w", rerr)
@@ -216,7 +230,10 @@ func runMove(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	bad, err := executeMove(p)
-	if err != nil {
+	var leftover leftoverError
+	if errors.As(err, &leftover) {
+		fmt.Fprintf(stderr, "cms: warning: %v\n", err)
+	} else if err != nil {
 		fmt.Fprintf(stderr, "cms: %v\n", err)
 		return 1
 	}
@@ -243,9 +260,15 @@ func confirm(prompt string, in io.Reader, out io.Writer) bool {
 }
 
 // copyTree copies the folder src to dst (which must not exist), keeping file and folder
-// modes and copying symlinks as links.
+// modes and copying symlinks as links. Folders stay 0700 while they fill and get their
+// own modes at the end, deepest first, so a read-only folder can still be filled.
 func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	type dirMode struct {
+		path string
+		mode fs.FileMode
+	}
+	var dirs []dirMode
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -260,10 +283,8 @@ func copyTree(src, dst string) error {
 		}
 		switch {
 		case d.IsDir():
-			if err := os.Mkdir(target, 0o700); err != nil {
-				return err
-			}
-			return os.Chmod(target, info.Mode().Perm())
+			dirs = append(dirs, dirMode{target, info.Mode().Perm()})
+			return os.Mkdir(target, 0o700)
 		case d.Type()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(path)
 			if err != nil {
@@ -276,6 +297,27 @@ func copyTree(src, dst string) error {
 			return fmt.Errorf("cannot copy %s: not a file, folder or symlink", path)
 		}
 	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chmod(dirs[i].path, dirs[i].mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeTree removes path like os.RemoveAll, first making its folders writable so
+// read-only folders inside it don't stop the removal.
+func removeTree(path string) error {
+	filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // copyFile copies a regular file and sets mode on the copy.

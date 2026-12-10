@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Session is one Claude Code transcript in a project folder.
@@ -86,6 +87,9 @@ func listSessions(projectDir string) ([]Session, error) {
 			continue
 		}
 		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since ReadDir
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +114,7 @@ type record struct {
 // transcript is what one pass over a session file yields.
 type transcript struct {
 	// Title is the last custom title, else the last AI title, else the first real user
-	// prompt, with whitespace runs collapsed to one space.
+	// prompt, with control characters dropped and whitespace runs collapsed to one space.
 	Title string
 	// ProjectCwd is the shortest "cwd" that encodes to the file's own project folder name,
 	// or "". cwds outside the project (after a "cd ~", say) are ignored, so a rewrite of
@@ -156,12 +160,21 @@ func readTranscript(path string) (transcript, error) {
 	}
 	t := transcript{ProjectCwd: cwd}
 	for _, s := range []string{custom, ai, prompt} {
-		if s = strings.Join(strings.Fields(s), " "); s != "" {
+		if s = strings.Join(strings.Fields(strings.Map(dropControl, s)), " "); s != "" {
 			t.Title = s
 			break
 		}
 	}
 	return t, nil
+}
+
+// dropControl drops runes that are neither printable nor whitespace, such as terminal
+// escape bytes, so a title can't steer the terminal.
+func dropControl(r rune) rune {
+	if unicode.IsSpace(r) || unicode.IsPrint(r) {
+		return r
+	}
+	return -1
 }
 
 // promptText returns the text a person typed, or "" for tool results,
@@ -215,7 +228,7 @@ func trimNewline(b []byte) []byte {
 
 // writeFileAtomic writes path through a temp file in the same folder and renames it into
 // place, so readers never see a half-written file. The temp file gets mode before any data,
-// and write's error stops the rename.
+// is synced to disk before the rename, and write's error stops the rename.
 func writeFileAtomic(path string, mode fs.FileMode, write func(io.Writer) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cms-*")
 	if err != nil {
@@ -226,11 +239,27 @@ func writeFileAtomic(path string, mode fs.FileMode, write func(io.Writer) error)
 	if err == nil {
 		err = write(tmp)
 	}
+	if err == nil {
+		err = tmp.Sync() // the caller may delete the only other copy next
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+// syncDir flushes a folder's entries so a rename in it survives a crash. It is best effort:
+// some file systems refuse to sync a folder, and the data itself is already synced.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }

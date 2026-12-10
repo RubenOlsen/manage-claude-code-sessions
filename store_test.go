@@ -145,3 +145,10 @@ func TestListSessionsSkipsDotfiles(t *testing.T) {
 		t.Fatalf("%+v %v", ss, err)
 	}
 }
+
+func TestReadTitleDropsControlCharacters(t *testing.T) {
+	got := titleOf(t, `{"type":"custom-title","customTitle":"a\u001b[2Jb\u0007c"}`)
+	if got != "a[2Jbc" {
+		t.Fatalf("%q", got)
+	}
+}

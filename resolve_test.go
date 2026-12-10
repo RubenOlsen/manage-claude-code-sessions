@@ -58,3 +58,10 @@ func TestResolveEmptyArgFails(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestResolveOverflowingDigitsIsRowNumberError(t *testing.T) {
+	ss := []Session{{ID: "3f9a1c2e-7b4d-4e8a-9c61-123456789012345678901"}}
+	if _, err := resolveSession(ss, "123456789012345678901"); err == nil || !strings.Contains(err.Error(), "row number") {
+		t.Fatalf("%v", err)
+	}
+}

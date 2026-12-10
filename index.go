@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,17 +24,28 @@ func readIndexFile(path string) (v map[string]any, exists bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if err := json.Unmarshal(b, &v); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // keeps integers above 2^53 exact
+	if err := dec.Decode(&v); err != nil {
 		return nil, true, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, true, fmt.Errorf("%s: data after the JSON object", path)
+	}
+	if v == nil {
+		return nil, true, fmt.Errorf("%s: not a JSON object", path)
 	}
 	return v, true, nil
 }
 
 // writeIndexFile writes v as two-space indented JSON with a trailing newline, atomically,
-// keeping path's mode.
+// keeping path's mode. "<", ">" and "&" stay as written.
 func writeIndexFile(path string, v map[string]any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
 		return err
 	}
 	mode := fs.FileMode(0o644)
@@ -41,7 +53,7 @@ func writeIndexFile(path string, v map[string]any) error {
 		mode = info.Mode().Perm()
 	}
 	return writeFileAtomic(path, mode, func(w io.Writer) error {
-		_, err := w.Write(append(b, '\n'))
+		_, err := w.Write(b.Bytes())
 		return err
 	})
 }

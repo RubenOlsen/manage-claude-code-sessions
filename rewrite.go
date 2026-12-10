@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
-// indexPath finds the first oldPath in s that is followed by "/" or the end of s.
+// indexPath finds the first oldPath in s that is followed by "/" or the end of s and is not
+// preceded by a character that could be part of a longer path.
 func indexPath(s, oldPath string) int {
 	if oldPath == "" {
 		return -1
@@ -24,15 +26,25 @@ func indexPath(s, oldPath string) int {
 			return -1
 		}
 		end := off + i + len(oldPath)
-		if end == len(s) || s[end] == '/' {
-			return off + i
+		start := off + i
+		if (end == len(s) || s[end] == '/') && !pathRuneBefore(s[:start]) {
+			return start
 		}
 		off += i + 1
 	}
 }
 
+// pathRuneBefore reports whether the last rune of s could make a match right after it part
+// of a longer path: a letter, digit, mark, '-', '_', '.' or '~'. '/' is not one, so the
+// path in "file:///Users/alice" still matches, and neither are quotes or invalid UTF-8.
+func pathRuneBefore(s string) bool {
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) ||
+		r == '-' || r == '_' || r == '.' || r == '~')
+}
+
 // rewriteLine replaces oldPath with newPath in every JSON string literal of line
-// (keys included) where oldPath is followed by "/" or the end of the string.
+// (keys included) where indexPath finds it.
 // Only the bytes of each match change; escapes and bytes around them are kept as written.
 // ok is false if line is not valid JSON; then out == line. err is non-nil if a match could
 // not be rewritten in place, so the line would keep oldPath.

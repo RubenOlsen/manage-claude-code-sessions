@@ -51,7 +51,8 @@ See `man cms` for the details.
 
 - Moving the session you are running `cms` from (row 1 when inside Claude) moves a file that is still being written. Claude keeps appending to the old path. Don't do that, or exit the session first.
 - An ID made only of digits is a row number. For a suffix like `8014`, give more characters.
-- A path followed by a space in prose (`cd /old/dir && ls`) isn't rewritten. Paths followed by `/`, or that end a string, are.
+- A path followed by a space in prose (`cd /old/dir && ls`) isn't rewritten. Paths followed by `/`, or that end a string, are, unless a letter, digit, `-`, `_`, `.` or `~` comes right before them (so `/tmp/app` inside `/private/tmp/app` stays).
+- Folders whose names differ only in `-` versus `/` (`my-app` and `my/app`) share one Claude project folder, so `cms` refuses to move between them.
 - Row numbers follow the sort order, so a new or resumed session shifts them. Read the confirmation.
 
 ## Fun fact
