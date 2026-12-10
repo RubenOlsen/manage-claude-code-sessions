@@ -6,31 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 )
 
-// cwdProjectDir returns the current folder and its Claude project folder.
-// The folder is used as os.Getwd returns it, without resolving symlinks,
-// because Claude encodes the path it was started in.
-func cwdProjectDir() (cwd, projectDir string, err error) {
-	cwd, err = os.Getwd()
-	if err != nil {
-		return "", "", err
-	}
-	if cwd, err = filepath.Abs(cwd); err != nil {
-		return "", "", err
-	}
-	root, err := projectsRoot()
-	if err != nil {
-		return "", "", err
-	}
-	return cwd, filepath.Join(root, encodePath(cwd)), nil
-}
-
 // runList prints the current folder's sessions.
 func runList(stdout, stderr io.Writer) int {
-	_, dir, err := cwdProjectDir()
+	_, _, dir, err := cwdProjectDir()
 	if err != nil {
 		fmt.Fprintf(stderr, "cms: %v\n", err)
 		return 1
@@ -39,6 +20,14 @@ func runList(stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "cms: %v\n", err)
 		return 1
+	}
+	for i := range sessions {
+		t, err := readTranscript(sessions[i].Path)
+		if err != nil {
+			fmt.Fprintf(stderr, "cms: %v\n", err)
+			return 1
+		}
+		sessions[i].Title = t.Title
 	}
 	printList(stdout, sessions, terminalWidth())
 	return 0

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -68,11 +67,11 @@ func TestListSessionsMissingDirReturnsEmpty(t *testing.T) {
 func TestListSessionsIgnoresSubdirsAndNonJSONL(t *testing.T) {
 	dir := t.TempDir()
 	writeSession(t, dir, idA, t0, `{"type":"ai-title","aiTitle":"x"}`)
-	os.MkdirAll(filepath.Join(dir, "memory"), 0o755)
-	os.MkdirAll(filepath.Join(dir, idA, "tool-results"), 0o755)
-	os.WriteFile(filepath.Join(dir, "sessions-index.json"), []byte(`{}`), 0o644)
+	writeFile(t, filepath.Join(dir, "memory", "MEMORY.md"), "")
+	writeFile(t, filepath.Join(dir, idA, "tool-results", "r.txt"), "")
+	writeFile(t, filepath.Join(dir, indexFile), `{}`)
 	ss, err := listSessions(dir)
-	if err != nil || len(ss) != 1 || ss[0].ID != idA || ss[0].Title != "x" {
+	if err != nil || len(ss) != 1 || ss[0].ID != idA {
 		t.Fatalf("%+v %v", ss, err)
 	}
 }
@@ -80,11 +79,11 @@ func TestListSessionsIgnoresSubdirsAndNonJSONL(t *testing.T) {
 func titleOf(t *testing.T, lines ...string) string {
 	t.Helper()
 	p := writeSession(t, t.TempDir(), idA, t0, lines...)
-	got, err := readTitle(p)
+	got, err := readTranscript(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return got
+	return got.Title
 }
 
 func TestReadTitlePrefersLastCustomTitle(t *testing.T) {

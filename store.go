@@ -21,7 +21,7 @@ type Session struct {
 	ID      string // UUID, the .jsonl base name
 	Path    string // absolute path to <ID>.jsonl
 	ModTime time.Time
-	Title   string // one line; empty only if the file has no title and no real prompt
+	Title   string // one line, filled by readTranscript; empty if the file has none
 }
 
 // projectsRoot returns $CLAUDE_PROJECTS_DIR, or ~/.claude/projects when it is unset.
@@ -36,6 +36,27 @@ func projectsRoot() (string, error) {
 	return filepath.Join(home, ".claude", "projects"), nil
 }
 
+// projectDir returns the Claude project folder under root for the absolute folder abs.
+func projectDir(root, abs string) string {
+	return filepath.Join(root, encodePath(abs))
+}
+
+// cwdProjectDir returns the current folder, the projects root and the folder's Claude project
+// folder. The folder is used as os.Getwd returns it, without resolving symlinks, because
+// Claude encodes the path it was started in.
+func cwdProjectDir() (cwd, root, dir string, err error) {
+	if cwd, err = os.Getwd(); err != nil {
+		return "", "", "", err
+	}
+	if cwd, err = filepath.Abs(cwd); err != nil {
+		return "", "", "", err
+	}
+	if root, err = projectsRoot(); err != nil {
+		return "", "", "", err
+	}
+	return cwd, root, projectDir(root, cwd), nil
+}
+
 // encodePath turns an absolute folder path into Claude's project folder name:
 // every character outside [a-zA-Z0-9] becomes '-'.
 func encodePath(abs string) string {
@@ -48,8 +69,8 @@ func encodePath(abs string) string {
 	return string(b)
 }
 
-// listSessions returns the sessions in projectDir, newest first by modification time.
-// A missing projectDir yields no sessions and no error.
+// listSessions returns the sessions in projectDir, newest first by modification time,
+// without reading the files (Title is empty). A missing projectDir yields no sessions.
 func listSessions(projectDir string) ([]Session, error) {
 	entries, err := os.ReadDir(projectDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -68,20 +89,16 @@ func listSessions(projectDir string) ([]Session, error) {
 		if err != nil {
 			return nil, err
 		}
-		p := filepath.Join(projectDir, name)
-		title, err := readTitle(p)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Session{ID: strings.TrimSuffix(name, ".jsonl"), Path: p, ModTime: info.ModTime(), Title: title})
+		out = append(out, Session{ID: strings.TrimSuffix(name, ".jsonl"), Path: filepath.Join(projectDir, name), ModTime: info.ModTime()})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
 	return out, nil
 }
 
-// record holds the transcript fields that matter for picking a title.
+// record holds the transcript fields cms reads.
 type record struct {
 	Type        string `json:"type"`
+	Cwd         string `json:"cwd"`
 	CustomTitle string `json:"customTitle"`
 	AITitle     string `json:"aiTitle"`
 	IsMeta      bool   `json:"isMeta"`
@@ -90,20 +107,34 @@ type record struct {
 	} `json:"message"`
 }
 
-// readTitle picks a session title: the last custom title, else the last AI title,
-// else the first real user prompt. Whitespace runs collapse to one space.
-func readTitle(path string) (string, error) {
+// transcript is what one pass over a session file yields.
+type transcript struct {
+	// Title is the last custom title, else the last AI title, else the first real user
+	// prompt, with whitespace runs collapsed to one space.
+	Title string
+	// ProjectCwd is the shortest "cwd" that encodes to the file's own project folder name,
+	// or "". cwds outside the project (after a "cd ~", say) are ignored, so a rewrite of
+	// it never widens beyond the project.
+	ProjectCwd string
+}
+
+// readTranscript reads the session file at path once and returns its title and project cwd.
+func readTranscript(path string) (transcript, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return transcript{}, err
 	}
 	defer f.Close()
 
-	var custom, ai, prompt string
+	project := filepath.Base(filepath.Dir(path))
+	var custom, ai, prompt, cwd string
 	err = eachLine(f, func(line []byte) {
 		var r record
 		if json.Unmarshal(line, &r) != nil {
 			return
+		}
+		if r.Cwd != "" && (cwd == "" || len(r.Cwd) < len(cwd)) && encodePath(r.Cwd) == project {
+			cwd = r.Cwd
 		}
 		switch r.Type {
 		case "custom-title":
@@ -121,14 +152,16 @@ func readTitle(path string) (string, error) {
 		}
 	})
 	if err != nil {
-		return "", err
+		return transcript{}, err
 	}
+	t := transcript{ProjectCwd: cwd}
 	for _, s := range []string{custom, ai, prompt} {
 		if s = strings.Join(strings.Fields(s), " "); s != "" {
-			return s, nil
+			t.Title = s
+			break
 		}
 	}
-	return "", nil
+	return t, nil
 }
 
 // promptText returns the text a person typed, or "" for tool results,

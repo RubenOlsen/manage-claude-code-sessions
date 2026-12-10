@@ -33,31 +33,29 @@ func newMoveFixture(t *testing.T) moveFixture {
 		`{"type":"user","cwd":"`+f.src+`","message":{"content":"edit `+f.src+`/f.go and `+f.src+`-other/g.go"}}`,
 		`{"type":"assistant","cwd":"`+f.src+`/sub"}`,
 		`this line is not json`)
-	os.MkdirAll(filepath.Join(f.srcDir, idA, "tool-results"), 0o755)
-	os.WriteFile(filepath.Join(f.srcDir, idA, "tool-results", "r.txt"), []byte("x"), 0o644)
-	os.MkdirAll(filepath.Join(f.srcDir, "memory"), 0o755)
-	os.WriteFile(filepath.Join(f.srcDir, "memory", "MEMORY.md"), []byte("- note\n"), 0o644)
+	writeFile(t, filepath.Join(f.srcDir, idA, "tool-results", "r.txt"), "x")
+	writeFile(t, filepath.Join(f.srcDir, "memory", "MEMORY.md"), "- note\n")
 	return f
 }
 
-func TestOldProjectPathPicksShortestCwd(t *testing.T) {
+func TestReadTranscriptProjectCwdPicksShortestCwd(t *testing.T) {
 	p := writeSession(t, filepath.Join(t.TempDir(), encodePath("/a/src")), idA, t0, `{"cwd":"/a/src/sub"}`, `{"cwd":"/a/src"}`, `junk`)
-	got, err := oldProjectPath(p)
-	if err != nil || got != "/a/src" {
+	got, err := readTranscript(p)
+	if err != nil || got.ProjectCwd != "/a/src" {
 		t.Fatalf("%q %v", got, err)
 	}
 }
 
-func TestOldProjectPathNoCwdErrors(t *testing.T) {
+func TestReadTranscriptProjectCwdEmptyWithoutCwd(t *testing.T) {
 	p := writeSession(t, t.TempDir(), idA, t0, `{"type":"user"}`)
-	if _, err := oldProjectPath(p); err == nil {
-		t.Fatal("expected error")
+	if got, err := readTranscript(p); err != nil || got.ProjectCwd != "" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 
 func TestExecuteMoveRewritesAndRemovesOriginal(t *testing.T) {
 	f := newMoveFixture(t)
-	p, err := planMove(f.root, f.src, "1", f.dst)
+	p, err := planMove(f.srcDir, "1", f.dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +92,7 @@ func TestExecuteMoveUpdatesBothIndexes(t *testing.T) {
 	f := newMoveFixture(t)
 	srcIdx := writeIndex(t, f.srcDir, map[string]any{"sessionId": idA, "fullPath": f.file, "projectPath": f.src, "summary": "s"})
 	dstIdx := writeIndex(t, f.dstDir)
-	p, err := planMove(f.root, f.src, idA, f.dst)
+	p, err := planMove(f.srcDir, idA, f.dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +112,7 @@ func TestExecuteMoveUpdatesBothIndexes(t *testing.T) {
 func TestExecuteMoveSkipsAbsentDstIndex(t *testing.T) {
 	f := newMoveFixture(t)
 	writeIndex(t, f.srcDir, map[string]any{"sessionId": idA})
-	p, _ := planMove(f.root, f.src, "1", f.dst)
+	p, _ := planMove(f.srcDir, "1", f.dst)
 	if _, err := executeMove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +123,7 @@ func TestExecuteMoveSkipsAbsentDstIndex(t *testing.T) {
 
 func TestExecuteMoveLeavesMemoryAlone(t *testing.T) {
 	f := newMoveFixture(t)
-	p, _ := planMove(f.root, f.src, "1", f.dst)
+	p, _ := planMove(f.srcDir, "1", f.dst)
 	if _, err := executeMove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -140,28 +138,28 @@ func TestExecuteMoveLeavesMemoryAlone(t *testing.T) {
 func TestPlanMoveRefusesExistingTarget(t *testing.T) {
 	f := newMoveFixture(t)
 	writeSession(t, f.dstDir, idA, t0, `{}`)
-	if _, err := planMove(f.root, f.src, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
+	if _, err := planMove(f.srcDir, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("%v", err)
 	}
 }
 
 func TestPlanMoveRefusesMissingTarget(t *testing.T) {
 	f := newMoveFixture(t)
-	if _, err := planMove(f.root, f.src, "1", filepath.Join(f.dst, "nope")); err == nil {
+	if _, err := planMove(f.srcDir, "1", filepath.Join(f.dst, "nope")); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestPlanMoveSameFolderIsErrAlreadyThere(t *testing.T) {
 	f := newMoveFixture(t)
-	if _, err := planMove(f.root, f.src, "1", f.src); err != errAlreadyThere {
+	if _, err := planMove(f.srcDir, "1", f.src); err != errAlreadyThere {
 		t.Fatalf("%v", err)
 	}
 }
 
 func TestPlanMoveTrailingSlashAndRelativeTarget(t *testing.T) {
 	f := newMoveFixture(t)
-	p, err := planMove(f.root, f.src, "1", "../dst/")
+	p, err := planMove(f.srcDir, "1", "../dst/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +216,7 @@ func TestExecuteMoveIntoSubfolderOfOldPath(t *testing.T) {
 	f := newMoveFixture(t)
 	sub := filepath.Join(f.src, "cmd")
 	os.MkdirAll(sub, 0o755)
-	p, err := planMove(f.root, f.src, "1", sub)
+	p, err := planMove(f.srcDir, "1", sub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,9 +232,8 @@ func TestExecuteMoveIntoSubfolderOfOldPath(t *testing.T) {
 func TestExecuteMoveBrokenTargetIndexLeavesSourceIntact(t *testing.T) {
 	f := newMoveFixture(t)
 	srcIdx := writeIndex(t, f.srcDir, map[string]any{"sessionId": idA})
-	os.MkdirAll(f.dstDir, 0o700)
-	os.WriteFile(filepath.Join(f.dstDir, indexFile), []byte("{broken"), 0o644)
-	p, err := planMove(f.root, f.src, "1", f.dst)
+	writeFile(t, filepath.Join(f.dstDir, indexFile), "{broken")
+	p, err := planMove(f.srcDir, "1", f.dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,9 +257,8 @@ func TestExecuteMoveBrokenTargetIndexLeavesSourceIntact(t *testing.T) {
 func TestPlanMoveRefusesExistingTargetSideFolder(t *testing.T) {
 	f := newMoveFixture(t)
 	keep := filepath.Join(f.dstDir, idA, "keep.txt")
-	os.MkdirAll(filepath.Dir(keep), 0o700)
-	os.WriteFile(keep, []byte("mine"), 0o600)
-	if _, err := planMove(f.root, f.src, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
+	writeFile(t, keep, "mine")
+	if _, err := planMove(f.srcDir, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("%v", err)
 	}
 	if _, err := os.Stat(keep); err != nil {
@@ -270,20 +266,20 @@ func TestPlanMoveRefusesExistingTargetSideFolder(t *testing.T) {
 	}
 }
 
-func TestOldProjectPathIgnoresCwdOutsideProject(t *testing.T) {
+func TestReadTranscriptProjectCwdIgnoresCwdOutsideProject(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), encodePath("/Users/alice/src"))
 	p := writeSession(t, dir, idA, t0, `{"cwd":"/Users/alice"}`, `{"cwd":"/Users/alice/src/sub"}`, `{"cwd":"/Users/alice/src"}`)
-	got, err := oldProjectPath(p)
-	if err != nil || got != "/Users/alice/src" {
+	got, err := readTranscript(p)
+	if err != nil || got.ProjectCwd != "/Users/alice/src" {
 		t.Fatalf("%q %v", got, err)
 	}
 }
 
-func TestOldProjectPathNoMatchingCwdErrors(t *testing.T) {
+func TestReadTranscriptProjectCwdEmptyWithoutMatchingCwd(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), encodePath("/Users/alice/src"))
 	p := writeSession(t, dir, idA, t0, `{"cwd":"/Users/alice"}`)
-	if _, err := oldProjectPath(p); err == nil {
-		t.Fatal("expected error")
+	if got, err := readTranscript(p); err != nil || got.ProjectCwd != "" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 
@@ -302,7 +298,7 @@ func TestExecuteMoveKeepsSideFolderModes(t *testing.T) {
 	os.Chmod(filepath.Join(side, "tool-results", "r.txt"), 0o600)
 	os.Chmod(filepath.Join(side, "tool-results"), 0o700)
 	os.Symlink("r.txt", filepath.Join(side, "tool-results", "link"))
-	p, _ := planMove(f.root, f.src, "1", f.dst)
+	p, _ := planMove(f.srcDir, "1", f.dst)
 	if _, err := executeMove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +320,7 @@ func TestExecuteMoveFailedDeleteSaysBothExist(t *testing.T) {
 	}
 	f := newMoveFixture(t)
 	os.RemoveAll(filepath.Join(f.srcDir, idA))
-	p, _ := planMove(f.root, f.src, "1", f.dst)
+	p, _ := planMove(f.srcDir, "1", f.dst)
 	os.Chmod(f.srcDir, 0o500)
 	defer os.Chmod(f.srcDir, 0o755)
 	_, err := executeMove(p)
@@ -336,5 +332,13 @@ func TestExecuteMoveFailedDeleteSaysBothExist(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.dstDir, idA+".jsonl")); err != nil {
 		t.Fatal("copy gone")
+	}
+}
+
+func TestPlanMoveNoProjectCwdErrors(t *testing.T) {
+	f := newMoveFixture(t)
+	writeSession(t, f.srcDir, idA, t0, `{"type":"user","cwd":"/Users/alice"}`)
+	if _, err := planMove(f.srcDir, "1", f.dst); err == nil || !strings.Contains(err.Error(), "no cwd") {
+		t.Fatalf("%v", err)
 	}
 }

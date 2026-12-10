@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,12 +57,12 @@ func TestRunListUsesCurrentFolder(t *testing.T) {
 	work := t.TempDir()
 	t.Setenv("CLAUDE_PROJECTS_DIR", root)
 	t.Chdir(work)
-	cwd, _, err := cwdProjectDir()
+	_, _, dir, err := cwdProjectDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSession(t, filepath.Join(root, encodePath(cwd)), idA, t0, `{"type":"custom-title","customTitle":"Mine"}`)
-	writeSession(t, filepath.Join(root, encodePath("/Users/alice/other")), idB, t0.Add(time.Hour), `{"type":"custom-title","customTitle":"Theirs"}`)
+	writeSession(t, dir, idA, t0, `{"type":"custom-title","customTitle":"Mine"}`)
+	writeSession(t, projectDir(root, "/Users/alice/other"), idB, t0.Add(time.Hour), `{"type":"custom-title","customTitle":"Theirs"}`)
 	var out, errb bytes.Buffer
 	code := run([]string{"list"}, nil, &out, &errb)
 	if code != 0 || !strings.Contains(out.String(), "Mine") || strings.Contains(out.String(), "Theirs") {
