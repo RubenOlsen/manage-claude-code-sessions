@@ -28,6 +28,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "--version", "-version":
 		fmt.Fprintf(stdout, "cms %s\n", version())
 		return 0
+	case "list":
+		return runList(stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stderr, usage)
 		return 0
