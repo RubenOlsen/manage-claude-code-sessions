@@ -12,7 +12,7 @@ const (
 	newP = "/Users/alice/dst"
 )
 
-func TestReplacePath(t *testing.T) {
+func TestRewriteLineMatchesOnlyWholePaths(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"/Users/alice/src", "/Users/alice/dst"},
 		{"/Users/alice/src/a.go", "/Users/alice/dst/a.go"},
@@ -23,25 +23,26 @@ func TestReplacePath(t *testing.T) {
 		{"", ""},
 	}
 	for _, c := range cases {
-		if got := replacePath(c.in, oldP, newP); got != c.want {
-			t.Errorf("replacePath(%q) = %q, want %q", c.in, got, c.want)
+		out, ok, err := rewriteLine([]byte(`{"a":"`+c.in+`"}`), oldP, newP)
+		if want := `{"a":"` + c.want + `"}`; !ok || err != nil || string(out) != want {
+			t.Errorf("%q: got %s %v %v, want %s", c.in, out, ok, err, want)
 		}
 	}
 }
 
-func TestContainsPath(t *testing.T) {
-	if !containsPath("x /Users/alice/src/f", oldP) || !containsPath("/Users/alice/src", oldP) {
+func TestIndexPath(t *testing.T) {
+	if indexPath("x /Users/alice/src/f", oldP) != 2 || indexPath("/Users/alice/src", oldP) != 0 {
 		t.Fatal("expected match")
 	}
-	if containsPath("/Users/alice/src-old", oldP) || containsPath("cd /Users/alice/src && ls", oldP) {
+	if indexPath("/Users/alice/src-old", oldP) >= 0 || indexPath("cd /Users/alice/src && ls", oldP) >= 0 {
 		t.Fatal("unexpected match")
 	}
 }
 
 func TestRewriteLineHandlesEscapedSlashes(t *testing.T) {
 	line := []byte(`{"cwd":"\/Users\/alice\/src","n":1}`)
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil {
 		t.Fatal("not ok")
 	}
 	var v struct {
@@ -56,8 +57,8 @@ func TestRewriteLineHandlesEscapedSlashes(t *testing.T) {
 func TestRewriteLineKeepsOtherBytes(t *testing.T) {
 	line := []byte(`{"z":1, "a":"<b>&é","cwd":"/Users/alice/src/x"}`)
 	want := `{"z":1, "a":"<b>&é","cwd":"/Users/alice/dst/x"}`
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }
@@ -65,16 +66,16 @@ func TestRewriteLineKeepsOtherBytes(t *testing.T) {
 func TestRewriteLineEncodesChangedStringWithoutHTMLEscapes(t *testing.T) {
 	line := []byte(`{"m":"<a> /Users/alice/src/x & \"q\""}`)
 	want := `{"m":"<a> /Users/alice/dst/x & \"q\""}`
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }
 
 func TestRewriteLineInvalidJSONReturnsInputAndFalse(t *testing.T) {
 	line := []byte(`{"cwd":"/Users/alice/src"`)
-	out, ok := rewriteLine(line, oldP, newP)
-	if ok || string(out) != string(line) {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if ok || err != nil || string(out) != string(line) {
 		t.Fatalf("%v %s", ok, out)
 	}
 }
@@ -82,36 +83,36 @@ func TestRewriteLineInvalidJSONReturnsInputAndFalse(t *testing.T) {
 func TestRewriteLineReplacesInNestedArraysAndKeys(t *testing.T) {
 	line := []byte(`{"a":[{"/Users/alice/src/k":["/Users/alice/src"]}]}`)
 	want := `{"a":[{"/Users/alice/dst/k":["/Users/alice/dst"]}]}`
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }
 
-func TestLineHasStalePathBoundaryAndEscapes(t *testing.T) {
-	if !lineHasStalePath([]byte(`{"a":"\/Users\/alice\/src\/x"}`), oldP, newP) {
-		t.Fatal("expected match on escaped slashes")
-	}
-	if lineHasStalePath([]byte(`{"a":"/Users/alice/src-old"}`), oldP, newP) {
-		t.Fatal("unexpected match on prefix-sharing path")
+func TestRewriteLineIntoSubfolderOfOldPath(t *testing.T) {
+	sub := oldP + "/cmd"
+	line := []byte(`{"a":"` + oldP + `/x","b":"` + oldP + `"}`)
+	want := `{"a":"` + sub + `/x","b":"` + sub + `"}`
+	out, ok, err := rewriteLine(line, oldP, sub)
+	if !ok || err != nil || string(out) != want {
+		t.Fatalf("%s %v", out, err)
 	}
 }
 
-func TestLineHasStalePathIgnoresNewPathContainingOld(t *testing.T) {
-	sub := oldP + "/cmd"
-	if lineHasStalePath([]byte(`{"a":"`+sub+`/x","b":"`+sub+`"}`), oldP, sub) {
-		t.Fatal("new path counted as stale")
-	}
-	if !lineHasStalePath([]byte(`{"a":"`+sub+`","b":"`+oldP+`/y"}`), oldP, sub) {
-		t.Fatal("real stale path missed")
+func TestRewriteLiteralReportsMatchNotOnRawTokenBoundary(t *testing.T) {
+	// \ud800 decodes to the three bytes of U+FFFD for matching, so a path that starts
+	// inside it cannot be spliced over the raw bytes and must be reported.
+	_, _, skipped := rewriteLiteral([]byte(`"\ud800/x"`), "\xbd/x", "/y")
+	if skipped != 1 {
+		t.Fatalf("skipped=%d", skipped)
 	}
 }
 
 func TestRewriteLineEscapedBackslashBeforeQuote(t *testing.T) {
 	line := []byte(`{"a":"x\\","b":"/Users/alice/src/f","c":"q\\\"/Users/alice/src"}`)
 	want := `{"a":"x\\","b":"/Users/alice/dst/f","c":"q\\\"/Users/alice/dst"}`
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }
@@ -119,8 +120,8 @@ func TestRewriteLineEscapedBackslashBeforeQuote(t *testing.T) {
 func TestRewriteLineKeepsLoneSurrogateAndOtherEscapesInChangedLiteral(t *testing.T) {
 	line := []byte(`{"m":"\ud800 é \/Users\/alice\/src\/x \n"}`)
 	want := `{"m":"\ud800 é /Users/alice/dst\/x \n"}`
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }
@@ -128,8 +129,8 @@ func TestRewriteLineKeepsLoneSurrogateAndOtherEscapesInChangedLiteral(t *testing
 func TestRewriteLineKeepsInvalidUTF8InChangedLiteral(t *testing.T) {
 	line := []byte("{\"m\":\"\xff /Users/alice/src/x\"}")
 	want := "{\"m\":\"\xff /Users/alice/dst/x\"}"
-	out, ok := rewriteLine(line, oldP, newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, oldP, newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%q", out)
 	}
 }
@@ -137,8 +138,8 @@ func TestRewriteLineKeepsInvalidUTF8InChangedLiteral(t *testing.T) {
 func TestRewriteLineNonASCIIPath(t *testing.T) {
 	line := []byte(`{"cwd":"/Users/åse/src/x","b":"/Users/åse/src"}`)
 	want := `{"cwd":"/Users/alice/dst/x","b":"/Users/alice/dst"}`
-	out, ok := rewriteLine(line, "/Users/åse/src", newP)
-	if !ok || string(out) != want {
+	out, ok, err := rewriteLine(line, "/Users/åse/src", newP)
+	if !ok || err != nil || string(out) != want {
 		t.Fatalf("%s", out)
 	}
 }

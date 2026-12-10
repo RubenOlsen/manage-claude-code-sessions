@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -181,11 +182,13 @@ func writeRewritten(p movePlan, dstFile string) (badLines int, err error) {
 	w := bufio.NewWriter(tmp)
 	var verr error
 	err = eachLine(in, func(line []byte) {
-		out, ok := rewriteLine(line, p.OldPath, p.NewPath)
+		out, ok, rerr := rewriteLine(line, p.OldPath, p.NewPath)
 		if !ok {
 			badLines++
-		} else if !json.Valid(out) || lineHasStalePath(out, p.OldPath, p.NewPath) {
-			verr = fmt.Errorf("verification failed: a rewritten line is broken or still has %s", p.OldPath)
+		} else if rerr != nil {
+			verr = fmt.Errorf("verification failed: %w", rerr)
+		} else if !bytes.Equal(out, line) && !json.Valid(out) {
+			verr = fmt.Errorf("verification failed: a rewritten line is not valid JSON")
 		}
 		w.Write(out)
 		w.WriteByte('\n')

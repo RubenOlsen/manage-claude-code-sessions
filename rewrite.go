@@ -5,34 +5,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
-
-// replacePath replaces oldPath with newPath wherever it is followed by "/" or the end of s.
-func replacePath(s, oldPath, newPath string) string {
-	var b strings.Builder
-	rest := s
-	for {
-		i := indexPath(rest, oldPath)
-		if i < 0 {
-			if b.Len() == 0 {
-				return s
-			}
-			b.WriteString(rest)
-			return b.String()
-		}
-		b.WriteString(rest[:i])
-		b.WriteString(newPath)
-		rest = rest[i+len(oldPath):]
-	}
-}
-
-// containsPath reports whether s contains oldPath followed by "/" or the end of s.
-func containsPath(s, oldPath string) bool {
-	return indexPath(s, oldPath) >= 0
-}
 
 // indexPath finds the first oldPath in s that is followed by "/" or the end of s.
 func indexPath(s, oldPath string) int {
@@ -56,43 +34,60 @@ func indexPath(s, oldPath string) int {
 // rewriteLine replaces oldPath with newPath in every JSON string literal of line
 // (keys included) where oldPath is followed by "/" or the end of the string.
 // Only the bytes of each match change; escapes and bytes around them are kept as written.
-// ok is false if line is not valid JSON; then out == line.
-func rewriteLine(line []byte, oldPath, newPath string) (out []byte, ok bool) {
+// ok is false if line is not valid JSON; then out == line. err is non-nil if a match could
+// not be rewritten in place, so the line would keep oldPath.
+func rewriteLine(line []byte, oldPath, newPath string) (out []byte, ok bool, err error) {
 	if !json.Valid(line) {
-		return line, false
+		return line, false, nil
 	}
 	var buf bytes.Buffer
-	changed := false
-	err := eachStringLiteral(line, func(lit []byte, _ string) []byte {
-		r, did := rewriteLiteral(lit, oldPath, newPath)
-		if !did {
-			return nil
-		}
-		changed = true
+	changed, skipped := false, 0
+	eachStringLiteral(line, &buf, func(lit []byte) []byte {
+		r, did, n := rewriteLiteral(lit, oldPath, newPath)
+		changed = changed || did
+		skipped += n
 		return r
-	}, &buf)
-	if err != nil || !changed {
-		return line, err == nil
+	})
+	if skipped > 0 {
+		return line, true, fmt.Errorf("%d match(es) of %s could not be rewritten in place", skipped, oldPath)
 	}
-	return buf.Bytes(), true
+	if !changed {
+		return line, true, nil
+	}
+	return buf.Bytes(), true, nil
 }
 
-// rewriteLiteral rewrites one raw JSON string literal (quotes included). It decodes the
-// literal token by token, keeping each token's raw position, finds oldPath in the decoded
-// text, and splices the encoded newPath over the raw bytes of each match only.
-func rewriteLiteral(lit []byte, oldPath, newPath string) ([]byte, bool) {
+// rewriteLiteral rewrites one raw JSON string literal (quotes included). It finds oldPath in
+// the decoded text and splices the encoded newPath over the raw bytes of each match only.
+// skipped counts matches that start or end inside an escape and so were left as they were.
+func rewriteLiteral(lit []byte, oldPath, newPath string) (out []byte, changed bool, skipped int) {
 	inner := lit[1 : len(lit)-1]
-	var decoded []byte
-	rawAt := map[int]int{0: 0} // decoded offset at a token boundary -> raw offset
-	for i := 0; i < len(inner); {
-		n, dec := literalToken(inner[i:])
-		decoded = append(decoded, dec...)
-		i += n
-		rawAt[len(decoded)] = i
+	// Without escapes the decoded text is the raw text, so offsets need no mapping.
+	escaped := bytes.IndexByte(inner, '\\') >= 0
+	decoded, rawAt := inner, []int(nil)
+	if escaped {
+		decoded = nil
+		for i := 0; i < len(inner); {
+			n, dec := literalToken(inner[i:])
+			decoded = append(decoded, dec...)
+			i += n
+		}
+	}
+	if indexPath(string(decoded), oldPath) < 0 {
+		return lit, false, 0
+	}
+	if escaped {
+		rawAt = tokenOffsets(inner, len(decoded))
+	}
+	raw := func(off int) (int, bool) {
+		if !escaped {
+			return off, true
+		}
+		return rawAt[off], rawAt[off] >= 0
 	}
 	enc := encodeString(newPath)
 	enc = enc[1 : len(enc)-1]
-	var out []byte
+	var body []byte
 	rawPos, off := 0, 0
 	for {
 		j := indexPath(string(decoded[off:]), oldPath)
@@ -100,22 +95,40 @@ func rewriteLiteral(lit []byte, oldPath, newPath string) ([]byte, bool) {
 			break
 		}
 		start, end := off+j, off+j+len(oldPath)
-		rs, okS := rawAt[start]
-		re, okE := rawAt[end]
-		if okS && okE {
-			out = append(out, inner[rawPos:rs]...)
-			out = append(out, enc...)
-			rawPos = re
-			off = end
-		} else {
+		rs, okS := raw(start)
+		re, okE := raw(end)
+		if !okS || !okE {
+			skipped++
 			off = start + 1
+			continue
 		}
+		body = append(body, inner[rawPos:rs]...)
+		body = append(body, enc...)
+		rawPos, off = re, end
 	}
-	if out == nil {
-		return lit, false
+	if body == nil {
+		return lit, false, skipped
 	}
-	out = append(out, inner[rawPos:]...)
-	return append(append([]byte{'"'}, out...), '"'), true
+	body = append(body, inner[rawPos:]...)
+	return append(append([]byte{'"'}, body...), '"'), true, skipped
+}
+
+// tokenOffsets maps each decoded offset of inner to its raw offset, or -1 where the decoded
+// offset falls inside one token. decodedLen is the decoded length of inner.
+func tokenOffsets(inner []byte, decodedLen int) []int {
+	rawAt := make([]int, decodedLen+1)
+	for i := range rawAt {
+		rawAt[i] = -1
+	}
+	rawAt[0] = 0
+	d := 0
+	for i := 0; i < len(inner); {
+		n, dec := literalToken(inner[i:])
+		i += n
+		d += len(dec)
+		rawAt[d] = i
+	}
+	return rawAt
 }
 
 // literalToken reads one token from the inside of a valid JSON string literal and returns
@@ -151,25 +164,13 @@ func literalToken(b []byte) (n int, dec []byte) {
 
 // hex4 parses four hex digits; json.Valid has already checked them.
 func hex4(b []byte) rune {
-	var r rune
-	for _, c := range b {
-		r <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			r |= rune(c - '0')
-		case c >= 'a' && c <= 'f':
-			r |= rune(c - 'a' + 10)
-		default:
-			r |= rune(c - 'A' + 10)
-		}
-	}
-	return r
+	r, _ := strconv.ParseUint(string(b), 16, 32)
+	return rune(r)
 }
 
-// eachStringLiteral walks the JSON string literals of a valid line. fn gets the raw
-// literal (quotes included) and its decoded value; a non-nil return replaces the
-// literal in out. When out is nil nothing is written.
-func eachStringLiteral(line []byte, fn func(lit []byte, s string) []byte, out *bytes.Buffer) error {
+// eachStringLiteral copies a valid JSON line to out, passing each string literal (quotes
+// included) through fn and writing what fn returns in its place.
+func eachStringLiteral(line []byte, out *bytes.Buffer, fn func(lit []byte) []byte) {
 	i := 0
 	for i < len(line) {
 		if line[i] != '"' {
@@ -177,9 +178,7 @@ func eachStringLiteral(line []byte, fn func(lit []byte, s string) []byte, out *b
 			for i < len(line) && line[i] != '"' {
 				i++
 			}
-			if out != nil {
-				out.Write(line[start:i])
-			}
+			out.Write(line[start:i])
 			continue
 		}
 		end := i + 1
@@ -189,22 +188,9 @@ func eachStringLiteral(line []byte, fn func(lit []byte, s string) []byte, out *b
 			}
 			end++
 		}
-		lit := line[i : end+1]
-		var s string
-		if err := json.Unmarshal(lit, &s); err != nil {
-			return err
-		}
-		repl := fn(lit, s)
-		if out != nil {
-			if repl != nil {
-				out.Write(repl)
-			} else {
-				out.Write(lit)
-			}
-		}
+		out.Write(fn(line[i : end+1]))
 		i = end + 1
 	}
-	return nil
 }
 
 // encodeString returns s as a JSON string literal without HTML escaping.
@@ -214,18 +200,4 @@ func encodeString(s string) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
-}
-
-// lineHasStalePath reports whether a rewritten line still holds oldPath as a path.
-// Occurrences that are really newPath (when newPath sits inside oldPath) don't count.
-func lineHasStalePath(line []byte, oldPath, newPath string) bool {
-	const mark = "\x00cms-new\x00"
-	found := false
-	_ = eachStringLiteral(line, func(_ []byte, s string) []byte {
-		if containsPath(replacePath(s, newPath, mark), oldPath) {
-			found = true
-		}
-		return nil
-	}, nil)
-	return found
 }
