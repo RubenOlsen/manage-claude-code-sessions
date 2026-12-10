@@ -88,11 +88,21 @@ func TestRewriteLineReplacesInNestedArraysAndKeys(t *testing.T) {
 	}
 }
 
-func TestLineContainsPathBoundary(t *testing.T) {
-	if !lineContainsPath([]byte(`{"a":"\/Users\/alice\/src\/x"}`), oldP) {
-		t.Fatal("expected match")
+func TestLineHasStalePathBoundaryAndEscapes(t *testing.T) {
+	if !lineHasStalePath([]byte(`{"a":"\/Users\/alice\/src\/x"}`), oldP, newP) {
+		t.Fatal("expected match on escaped slashes")
 	}
-	if lineContainsPath([]byte(`{"a":"/Users/alice/src-old"}`), oldP) {
-		t.Fatal("unexpected match")
+	if lineHasStalePath([]byte(`{"a":"/Users/alice/src-old"}`), oldP, newP) {
+		t.Fatal("unexpected match on prefix-sharing path")
+	}
+}
+
+func TestLineHasStalePathIgnoresNewPathContainingOld(t *testing.T) {
+	sub := oldP + "/cmd"
+	if lineHasStalePath([]byte(`{"a":"`+sub+`/x","b":"`+sub+`"}`), oldP, sub) {
+		t.Fatal("new path counted as stale")
+	}
+	if !lineHasStalePath([]byte(`{"a":"`+sub+`","b":"`+oldP+`/y"}`), oldP, sub) {
+		t.Fatal("real stale path missed")
 	}
 }

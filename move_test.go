@@ -1,0 +1,232 @@
+// ABOUTME: Tests for planning and running a session move between project folders.
+// ABOUTME: Real temp folders stand in for /Users/alice/...; nothing touches ~/.claude.
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// moveFixture builds a projects root, a source and a target folder, and one session
+// whose cwd is the source folder. It chdirs into the source folder.
+type moveFixture struct {
+	root, src, dst, srcDir, dstDir, file string
+}
+
+func newMoveFixture(t *testing.T) moveFixture {
+	t.Helper()
+	base := t.TempDir()
+	f := moveFixture{root: filepath.Join(base, "projects"), src: filepath.Join(base, "src"), dst: filepath.Join(base, "dst")}
+	os.MkdirAll(f.src, 0o755)
+	os.MkdirAll(f.dst, 0o755)
+	t.Setenv("CLAUDE_PROJECTS_DIR", f.root)
+	t.Chdir(f.src)
+	cwd, _ := os.Getwd()
+	f.src = cwd
+	f.srcDir = filepath.Join(f.root, encodePath(f.src))
+	f.dstDir = filepath.Join(f.root, encodePath(f.dst))
+	f.file = writeSession(t, f.srcDir, idA, t0,
+		`{"type":"custom-title","customTitle":"Add retry logic"}`,
+		`{"type":"user","cwd":"`+f.src+`","message":{"content":"edit `+f.src+`/f.go and `+f.src+`-other/g.go"}}`,
+		`{"type":"assistant","cwd":"`+f.src+`/sub"}`,
+		`this line is not json`)
+	os.MkdirAll(filepath.Join(f.srcDir, idA, "tool-results"), 0o755)
+	os.WriteFile(filepath.Join(f.srcDir, idA, "tool-results", "r.txt"), []byte("x"), 0o644)
+	os.MkdirAll(filepath.Join(f.srcDir, "memory"), 0o755)
+	os.WriteFile(filepath.Join(f.srcDir, "memory", "MEMORY.md"), []byte("- note\n"), 0o644)
+	return f
+}
+
+func TestOldProjectPathPicksShortestCwd(t *testing.T) {
+	p := writeSession(t, t.TempDir(), idA, t0, `{"cwd":"/a/src/sub"}`, `{"cwd":"/a/src"}`, `junk`)
+	got, err := oldProjectPath(p)
+	if err != nil || got != "/a/src" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestOldProjectPathNoCwdErrors(t *testing.T) {
+	p := writeSession(t, t.TempDir(), idA, t0, `{"type":"user"}`)
+	if _, err := oldProjectPath(p); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestExecuteMoveRewritesAndRemovesOriginal(t *testing.T) {
+	f := newMoveFixture(t)
+	p, err := planMove(f.root, f.src, "1", f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := executeMove(p)
+	if err != nil || bad != 1 {
+		t.Fatalf("bad=%d err=%v", bad, err)
+	}
+	moved := filepath.Join(f.dstDir, idA+".jsonl")
+	b, err := os.ReadFile(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{`"cwd":"` + f.dst + `"`, f.dst + `/f.go`, f.src + `-other/g.go`, `"cwd":"` + f.dst + `/sub"`, "this line is not json\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	if info, _ := os.Stat(moved); info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", info.Mode())
+	}
+	if _, err := os.Stat(f.file); !os.IsNotExist(err) {
+		t.Errorf("original still there")
+	}
+	if _, err := os.Stat(filepath.Join(f.srcDir, idA)); !os.IsNotExist(err) {
+		t.Errorf("original side folder still there")
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, idA, "tool-results", "r.txt")); err != nil {
+		t.Errorf("side folder not moved: %v", err)
+	}
+}
+
+func TestExecuteMoveUpdatesBothIndexes(t *testing.T) {
+	f := newMoveFixture(t)
+	srcIdx := writeIndex(t, f.srcDir, map[string]any{"sessionId": idA, "fullPath": f.file, "projectPath": f.src, "summary": "s"})
+	dstIdx := writeIndex(t, f.dstDir)
+	p, err := planMove(f.root, f.src, idA, f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeMove(p); err != nil {
+		t.Fatal(err)
+	}
+	if es := readIndex(t, srcIdx)["entries"].([]any); len(es) != 0 {
+		t.Fatalf("src index: %v", es)
+	}
+	es := readIndex(t, dstIdx)["entries"].([]any)
+	e := es[0].(map[string]any)
+	if len(es) != 1 || e["fullPath"] != filepath.Join(f.dstDir, idA+".jsonl") || e["projectPath"] != f.dst || e["summary"] != "s" {
+		t.Fatalf("dst index: %v", es)
+	}
+}
+
+func TestExecuteMoveSkipsAbsentDstIndex(t *testing.T) {
+	f := newMoveFixture(t)
+	writeIndex(t, f.srcDir, map[string]any{"sessionId": idA})
+	p, _ := planMove(f.root, f.src, "1", f.dst)
+	if _, err := executeMove(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, indexFile)); !os.IsNotExist(err) {
+		t.Fatal("dst index created")
+	}
+}
+
+func TestExecuteMoveLeavesMemoryAlone(t *testing.T) {
+	f := newMoveFixture(t)
+	p, _ := planMove(f.root, f.src, "1", f.dst)
+	if _, err := executeMove(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.srcDir, "memory", "MEMORY.md")); err != nil {
+		t.Fatal("src memory gone")
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, "memory")); !os.IsNotExist(err) {
+		t.Fatal("memory copied")
+	}
+}
+
+func TestPlanMoveRefusesExistingTarget(t *testing.T) {
+	f := newMoveFixture(t)
+	writeSession(t, f.dstDir, idA, t0, `{}`)
+	if _, err := planMove(f.root, f.src, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestPlanMoveRefusesMissingTarget(t *testing.T) {
+	f := newMoveFixture(t)
+	if _, err := planMove(f.root, f.src, "1", filepath.Join(f.dst, "nope")); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestPlanMoveSameFolderIsErrAlreadyThere(t *testing.T) {
+	f := newMoveFixture(t)
+	if _, err := planMove(f.root, f.src, "1", f.src); err != errAlreadyThere {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestPlanMoveTrailingSlashAndRelativeTarget(t *testing.T) {
+	f := newMoveFixture(t)
+	p, err := planMove(f.root, f.src, "1", "../dst/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.NewPath != f.dst || p.DstDir != f.dstDir || p.OldPath != f.src {
+		t.Fatalf("%+v want %s", p, f.dst)
+	}
+}
+
+func TestRunMoveDryRunWritesNothing(t *testing.T) {
+	f := newMoveFixture(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"move", "--dry-run", "1", f.dst}, strings.NewReader("y\n"), &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "dry run") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(f.dstDir); !os.IsNotExist(err) {
+		t.Fatal("dst written")
+	}
+}
+
+func TestRunMoveDeclineWritesNothing(t *testing.T) {
+	f := newMoveFixture(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"move", "1", f.dst}, strings.NewReader("n\n"), &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "Move? [y/N]") || !strings.Contains(out.String(), "Add retry logic") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(f.file); err != nil {
+		t.Fatal("original gone")
+	}
+	if _, err := os.Stat(f.dstDir); !os.IsNotExist(err) {
+		t.Fatal("dst written")
+	}
+}
+
+func TestRunMoveYesPrintsResumeHint(t *testing.T) {
+	f := newMoveFixture(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"move", "-y", "1", f.dst}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "cd "+f.dst+" && claude --resume "+idA) || !strings.Contains(out.String(), "1 line") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+}
+
+func TestRunMoveMissingArgsIsUsageError(t *testing.T) {
+	newMoveFixture(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"move", "1"}, nil, &out, &errb); code != 2 {
+		t.Fatalf("code=%d", code)
+	}
+}
+
+func TestExecuteMoveIntoSubfolderOfOldPath(t *testing.T) {
+	f := newMoveFixture(t)
+	sub := filepath.Join(f.src, "cmd")
+	os.MkdirAll(sub, 0o755)
+	p, err := planMove(f.root, f.src, "1", sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeMove(p); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.root, encodePath(sub), idA+".jsonl"))
+	if !strings.Contains(string(b), `"cwd":"`+sub+`"`) || !strings.Contains(string(b), sub+`/f.go`) {
+		t.Fatalf("%s", b)
+	}
+}

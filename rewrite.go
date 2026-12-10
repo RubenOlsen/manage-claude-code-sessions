@@ -74,19 +74,6 @@ func rewriteLine(line []byte, oldPath, newPath string) (out []byte, ok bool) {
 	return buf.Bytes(), true
 }
 
-// lineContainsPath reports whether any decoded string literal of line contains oldPath
-// followed by "/" or the end of the string.
-func lineContainsPath(line []byte, oldPath string) bool {
-	found := false
-	_ = eachStringLiteral(line, func(_ []byte, s string) []byte {
-		if containsPath(s, oldPath) {
-			found = true
-		}
-		return nil
-	}, nil)
-	return found
-}
-
 // eachStringLiteral walks the JSON string literals of a valid line. fn gets the raw
 // literal (quotes included) and its decoded value; a non-nil return replaces the
 // literal in out. When out is nil nothing is written.
@@ -135,4 +122,18 @@ func encodeString(s string) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
+// lineHasStalePath reports whether a rewritten line still holds oldPath as a path.
+// Occurrences that are really newPath (when newPath sits inside oldPath) don't count.
+func lineHasStalePath(line []byte, oldPath, newPath string) bool {
+	const mark = "\x00cms-new\x00"
+	found := false
+	_ = eachStringLiteral(line, func(_ []byte, s string) []byte {
+		if containsPath(replacePath(s, newPath, mark), oldPath) {
+			found = true
+		}
+		return nil
+	}, nil)
+	return found
 }
