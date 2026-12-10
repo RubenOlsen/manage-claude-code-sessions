@@ -39,6 +39,22 @@ func writeIndexFile(path string, v map[string]any) error {
 	return os.WriteFile(path, append(b, '\n'), mode)
 }
 
+// findIndexEntry returns the entry for sessionID in the index at indexPath without changing it.
+// An absent file or entry is not an error; found is then false.
+func findIndexEntry(indexPath, sessionID string) (entry map[string]any, found bool, err error) {
+	v, exists, err := readIndexFile(indexPath)
+	if err != nil || !exists {
+		return nil, false, err
+	}
+	entries, _ := v["entries"].([]any)
+	for _, e := range entries {
+		if m, ok := e.(map[string]any); ok && m["sessionId"] == sessionID {
+			return m, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // removeIndexEntry drops the entry for sessionID from the index at indexPath and returns it.
 // An absent file or entry is not an error; found is then false.
 func removeIndexEntry(indexPath, sessionID string) (entry map[string]any, found bool, err error) {

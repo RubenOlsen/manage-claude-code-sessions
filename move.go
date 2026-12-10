@@ -26,19 +26,25 @@ type movePlan struct {
 	NewPath string // absolute target folder, cleaned
 }
 
-// oldProjectPath returns the shortest "cwd" value in the transcript at path.
+// oldProjectPath returns the shortest "cwd" in the transcript at path that encodes to the
+// transcript's own project folder name. cwds outside the project (after a "cd ~", say)
+// are ignored, so the rewrite never widens beyond the project.
 func oldProjectPath(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	project := filepath.Base(filepath.Dir(path))
 	best := ""
 	err = eachLine(f, func(line []byte) {
 		var r struct {
 			Cwd string `json:"cwd"`
 		}
-		if json.Unmarshal(line, &r) == nil && r.Cwd != "" && (best == "" || len(r.Cwd) < len(best)) {
+		if json.Unmarshal(line, &r) != nil || r.Cwd == "" || encodePath(r.Cwd) != project {
+			return
+		}
+		if best == "" || len(r.Cwd) < len(best) {
 			best = r.Cwd
 		}
 	})
@@ -46,7 +52,7 @@ func oldProjectPath(path string) (string, error) {
 		return "", err
 	}
 	if best == "" {
-		return "", fmt.Errorf("no cwd found in %s", path)
+		return "", fmt.Errorf("no cwd in %s matches its project folder %s", path, project)
 	}
 	return best, nil
 }
@@ -77,18 +83,32 @@ func planMove(root, cwd, idArg, target string) (movePlan, error) {
 	if p.DstDir == p.SrcDir || oldPath == newPath {
 		return p, errAlreadyThere
 	}
-	if _, err := os.Stat(filepath.Join(p.DstDir, s.ID+".jsonl")); err == nil {
-		return movePlan{}, fmt.Errorf("target already has session %s", s.ID)
+	for _, name := range []string{s.ID + ".jsonl", s.ID} {
+		if _, err := os.Lstat(filepath.Join(p.DstDir, name)); err == nil {
+			return movePlan{}, fmt.Errorf("target already has %s", filepath.Join(p.DstDir, name))
+		}
 	}
 	return p, nil
 }
 
 // executeMove carries out p. badLines counts lines that were not valid JSON and were copied as is.
-// On any error before the original is removed, the source is left untouched.
+// Both index files are read before anything is written. On any error before the original is
+// removed, the source (transcript, side folder and index) is left as it was and the target is
+// cleaned up.
 func executeMove(p movePlan) (badLines int, err error) {
 	dstFile := filepath.Join(p.DstDir, p.Session.ID+".jsonl")
 	dstSide := filepath.Join(p.DstDir, p.Session.ID)
 	srcSide := filepath.Join(p.SrcDir, p.Session.ID)
+	srcIndex := filepath.Join(p.SrcDir, indexFile)
+	dstIndex := filepath.Join(p.DstDir, indexFile)
+
+	entry, found, err := findIndexEntry(srcIndex, p.Session.ID)
+	if err != nil {
+		return 0, fmt.Errorf("source index: %w", err)
+	}
+	if _, _, err := readIndexFile(dstIndex); err != nil {
+		return 0, fmt.Errorf("target index: %w", err)
+	}
 
 	createdDir := false
 	if _, err := os.Stat(p.DstDir); errors.Is(err, fs.ErrNotExist) {
@@ -97,7 +117,11 @@ func executeMove(p movePlan) (badLines int, err error) {
 	if err := os.MkdirAll(p.DstDir, 0o700); err != nil {
 		return 0, err
 	}
+	addedToDst := false
 	cleanup := func() {
+		if addedToDst {
+			removeIndexEntry(dstIndex, p.Session.ID)
+		}
 		os.RemoveAll(dstSide)
 		os.Remove(dstFile)
 		if createdDir {
@@ -117,21 +141,22 @@ func executeMove(p movePlan) (badLines int, err error) {
 		}
 	}
 
-	entry, found, err := removeIndexEntry(filepath.Join(p.SrcDir, indexFile), p.Session.ID)
-	if err != nil {
-		cleanup()
-		return 0, err
-	}
 	if found {
 		entry["fullPath"] = dstFile
 		entry["projectPath"] = p.NewPath
-		if err := addIndexEntry(filepath.Join(p.DstDir, indexFile), entry); err != nil {
-			return 0, fmt.Errorf("moved copy is in place but target index update failed: %w", err)
+		if err := addIndexEntry(dstIndex, entry); err != nil {
+			cleanup()
+			return 0, fmt.Errorf("target index: %w", err)
+		}
+		addedToDst = true
+		if _, _, err := removeIndexEntry(srcIndex, p.Session.ID); err != nil {
+			cleanup()
+			return 0, fmt.Errorf("source index: %w", err)
 		}
 	}
 
 	if err := os.Remove(p.Session.Path); err != nil {
-		return badLines, err
+		return badLines, fmt.Errorf("moved copy is in place but the original could not be removed, both exist: %w", err)
 	}
 	return badLines, os.RemoveAll(srcSide)
 }
@@ -186,10 +211,19 @@ func runMove(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	yes := fs.Bool("y", false, "move without asking")
 	dry := fs.Bool("dry-run", false, "show what would happen and write nothing")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	// Parse in a loop so flags may come before, between or after the two arguments.
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -203,7 +237,7 @@ func runMove(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "cms: %v\n", err)
 		return 1
 	}
-	p, err := planMove(root, cwd, fs.Arg(0), fs.Arg(1))
+	p, err := planMove(root, cwd, pos[0], pos[1])
 	if errors.Is(err, errAlreadyThere) {
 		fmt.Fprintf(stdout, "session %s already belongs to %s, nothing to do\n", p.Session.ID, p.NewPath)
 		return 0

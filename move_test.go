@@ -41,7 +41,7 @@ func newMoveFixture(t *testing.T) moveFixture {
 }
 
 func TestOldProjectPathPicksShortestCwd(t *testing.T) {
-	p := writeSession(t, t.TempDir(), idA, t0, `{"cwd":"/a/src/sub"}`, `{"cwd":"/a/src"}`, `junk`)
+	p := writeSession(t, filepath.Join(t.TempDir(), encodePath("/a/src")), idA, t0, `{"cwd":"/a/src/sub"}`, `{"cwd":"/a/src"}`, `junk`)
 	got, err := oldProjectPath(p)
 	if err != nil || got != "/a/src" {
 		t.Fatalf("%q %v", got, err)
@@ -228,5 +228,70 @@ func TestExecuteMoveIntoSubfolderOfOldPath(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(f.root, encodePath(sub), idA+".jsonl"))
 	if !strings.Contains(string(b), `"cwd":"`+sub+`"`) || !strings.Contains(string(b), sub+`/f.go`) {
 		t.Fatalf("%s", b)
+	}
+}
+
+func TestExecuteMoveBrokenTargetIndexLeavesSourceIntact(t *testing.T) {
+	f := newMoveFixture(t)
+	srcIdx := writeIndex(t, f.srcDir, map[string]any{"sessionId": idA})
+	os.MkdirAll(f.dstDir, 0o700)
+	os.WriteFile(filepath.Join(f.dstDir, indexFile), []byte("{broken"), 0o644)
+	p, err := planMove(f.root, f.src, "1", f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeMove(p); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := os.Stat(f.file); err != nil {
+		t.Fatal("original gone")
+	}
+	if es := readIndex(t, srcIdx)["entries"].([]any); len(es) != 1 {
+		t.Fatalf("source index changed: %v", es)
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, idA+".jsonl")); !os.IsNotExist(err) {
+		t.Fatal("copy left in target")
+	}
+	if _, err := os.Stat(filepath.Join(f.dstDir, idA)); !os.IsNotExist(err) {
+		t.Fatal("side folder left in target")
+	}
+}
+
+func TestPlanMoveRefusesExistingTargetSideFolder(t *testing.T) {
+	f := newMoveFixture(t)
+	keep := filepath.Join(f.dstDir, idA, "keep.txt")
+	os.MkdirAll(filepath.Dir(keep), 0o700)
+	os.WriteFile(keep, []byte("mine"), 0o600)
+	if _, err := planMove(f.root, f.src, "1", f.dst); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("existing side folder touched")
+	}
+}
+
+func TestOldProjectPathIgnoresCwdOutsideProject(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), encodePath("/Users/alice/src"))
+	p := writeSession(t, dir, idA, t0, `{"cwd":"/Users/alice"}`, `{"cwd":"/Users/alice/src/sub"}`, `{"cwd":"/Users/alice/src"}`)
+	got, err := oldProjectPath(p)
+	if err != nil || got != "/Users/alice/src" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestOldProjectPathNoMatchingCwdErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), encodePath("/Users/alice/src"))
+	p := writeSession(t, dir, idA, t0, `{"cwd":"/Users/alice"}`)
+	if _, err := oldProjectPath(p); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestRunMoveAcceptsFlagsAfterArgs(t *testing.T) {
+	f := newMoveFixture(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"move", "1", f.dst, "--dry-run"}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "dry run") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
 	}
 }
