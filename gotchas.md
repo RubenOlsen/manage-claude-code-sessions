@@ -11,3 +11,6 @@ No employer names, references to other private repos or folders, real usernames,
 
 ## Review fixes wait for approval
 When /simplify or another review skill says to apply fixes on its own, list the findings and recommended fixes first. Apply only what the maintainer approves.
+
+## gh may point at another host
+If `gh` is logged in to more than one host, it may not default to github.com. Run `GH_HOST=github.com gh pr create ...` for this repo.
