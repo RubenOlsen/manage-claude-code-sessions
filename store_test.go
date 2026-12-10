@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -150,5 +151,14 @@ func TestReadTitleDropsControlCharacters(t *testing.T) {
 	got := titleOf(t, `{"type":"custom-title","customTitle":"a\u001b[2Jb\u0007c"}`)
 	if got != "a[2Jbc" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestSyncDirReportsErrors(t *testing.T) {
+	if err := syncDir(filepath.Join(t.TempDir(), "gone")); !os.IsNotExist(err) {
+		t.Fatalf("%v", err)
+	}
+	if err := syncDir(t.TempDir()); err != nil {
+		t.Fatal(err)
 	}
 }
