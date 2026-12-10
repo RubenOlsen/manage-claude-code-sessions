@@ -179,3 +179,25 @@ func eachLine(r io.Reader, fn func([]byte)) error {
 func trimNewline(b []byte) []byte {
 	return bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r"))
 }
+
+// writeFileAtomic writes path through a temp file in the same folder and renames it into
+// place, so readers never see a half-written file. The temp file gets mode before any data,
+// and write's error stops the rename.
+func writeFileAtomic(path string, mode fs.FileMode, write func(io.Writer) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cms-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	err = tmp.Chmod(mode)
+	if err == nil {
+		err = write(tmp)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

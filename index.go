@@ -5,9 +5,11 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"slices"
 )
 
 const indexFile = "sessions-index.json"
@@ -27,9 +29,8 @@ func readIndexFile(path string) (v map[string]any, exists bool, err error) {
 	return v, true, nil
 }
 
-// writeIndexFile writes v as two-space indented JSON with a trailing newline. It writes a
-// temp file in the same folder and renames it over path, keeping path's mode, so a crash
-// never leaves a half-written index.
+// writeIndexFile writes v as two-space indented JSON with a trailing newline, atomically,
+// keeping path's mode.
 func writeIndexFile(path string, v map[string]any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -39,72 +40,70 @@ func writeIndexFile(path string, v map[string]any) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cms-index-*.json")
-	if err != nil {
+	return writeFileAtomic(path, mode, func(w io.Writer) error {
+		_, err := w.Write(append(b, '\n'))
 		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	})
 }
 
-// findIndexEntry returns the entry for sessionID in the index at indexPath without changing it.
-// An absent file or entry is not an error; found is then false.
-func findIndexEntry(indexPath, sessionID string) (entry map[string]any, found bool, err error) {
-	v, exists, err := readIndexFile(indexPath)
-	if err != nil || !exists {
-		return nil, false, err
-	}
+// sessionEntry returns the entries of index v and the position of sessionID's entry, or -1.
+func sessionEntry(v map[string]any, sessionID string) ([]any, int) {
 	entries, _ := v["entries"].([]any)
-	for _, e := range entries {
-		if m, ok := e.(map[string]any); ok && m["sessionId"] == sessionID {
-			return m, true, nil
-		}
-	}
-	return nil, false, nil
-}
-
-// removeIndexEntry drops the entry for sessionID from the index at indexPath and returns it.
-// An absent file or entry is not an error; found is then false.
-func removeIndexEntry(indexPath, sessionID string) (entry map[string]any, found bool, err error) {
-	v, exists, err := readIndexFile(indexPath)
-	if err != nil || !exists {
-		return nil, false, err
-	}
-	entries, _ := v["entries"].([]any)
-	kept := make([]any, 0, len(entries))
-	for _, e := range entries {
+	return entries, slices.IndexFunc(entries, func(e any) bool {
 		m, ok := e.(map[string]any)
-		if ok && !found && m["sessionId"] == sessionID {
-			entry, found = m, true
-			continue
-		}
-		kept = append(kept, e)
-	}
-	if !found {
-		return nil, false, nil
-	}
-	v["entries"] = kept
-	return entry, true, writeIndexFile(indexPath, v)
+		return ok && m["sessionId"] == sessionID
+	})
 }
 
-// addIndexEntry appends entry to the index at indexPath. An absent file is left absent.
-func addIndexEntry(indexPath string, entry map[string]any) error {
+// moveIndexEntry moves sessionID's entry from the index at srcIndex to the one at dstIndex,
+// pointing it at fullPath and projectPath. Both files are read before either is written.
+// An absent source file or entry means nothing to do; an absent target file stays absent.
+// added reports whether dstIndex was written, so a caller can undo it with removeIndexEntry.
+func moveIndexEntry(srcIndex, dstIndex, sessionID, fullPath, projectPath string) (added bool, err error) {
+	src, srcExists, err := readIndexFile(srcIndex)
+	if err != nil {
+		return false, fmt.Errorf("source index: %w", err)
+	}
+	dst, dstExists, err := readIndexFile(dstIndex)
+	if err != nil {
+		return false, fmt.Errorf("target index: %w", err)
+	}
+	if !srcExists {
+		return false, nil
+	}
+	entries, i := sessionEntry(src, sessionID)
+	if i < 0 {
+		return false, nil
+	}
+	entry := entries[i].(map[string]any)
+	entry["fullPath"] = fullPath
+	entry["projectPath"] = projectPath
+	if dstExists {
+		dstEntries, _ := dst["entries"].([]any)
+		dst["entries"] = append(dstEntries, entry)
+		if err := writeIndexFile(dstIndex, dst); err != nil {
+			return false, fmt.Errorf("target index: %w", err)
+		}
+		added = true
+	}
+	src["entries"] = slices.Delete(entries, i, i+1)
+	if err := writeIndexFile(srcIndex, src); err != nil {
+		return added, fmt.Errorf("source index: %w", err)
+	}
+	return added, nil
+}
+
+// removeIndexEntry drops sessionID's entry from the index at indexPath.
+// An absent file or entry is not an error.
+func removeIndexEntry(indexPath, sessionID string) error {
 	v, exists, err := readIndexFile(indexPath)
 	if err != nil || !exists {
 		return err
 	}
-	entries, _ := v["entries"].([]any)
-	v["entries"] = append(entries, entry)
+	entries, i := sessionEntry(v, sessionID)
+	if i < 0 {
+		return nil
+	}
+	v["entries"] = slices.Delete(entries, i, i+1)
 	return writeIndexFile(indexPath, v)
 }

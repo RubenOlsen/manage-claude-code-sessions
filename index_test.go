@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,37 +10,10 @@ import (
 	"testing"
 )
 
-func writeIndex(t *testing.T, dir string, entries ...map[string]any) string {
-	t.Helper()
-	os.MkdirAll(dir, 0o755)
-	p := filepath.Join(dir, "sessions-index.json")
-	b, _ := json.Marshal(map[string]any{"version": 1, "entries": entries, "originalPath": "/Users/alice/src"})
-	if err := os.WriteFile(p, b, 0o644); err != nil {
+func TestRemoveIndexEntryDropsOnlyThatEntry(t *testing.T) {
+	p := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idA}, map[string]any{"sessionId": idB})
+	if err := removeIndexEntry(p, idA); err != nil {
 		t.Fatal(err)
-	}
-	return p
-}
-
-func readIndex(t *testing.T, p string) map[string]any {
-	t.Helper()
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var v map[string]any
-	if err := json.Unmarshal(b, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
-func TestRemoveIndexEntryReturnsAndDropsEntry(t *testing.T) {
-	p := writeIndex(t, t.TempDir(),
-		map[string]any{"sessionId": idA, "summary": "keep me", "extra": 7.0},
-		map[string]any{"sessionId": idB})
-	e, found, err := removeIndexEntry(p, idA)
-	if err != nil || !found || e["summary"] != "keep me" || e["extra"] != 7.0 {
-		t.Fatalf("%v %v %v", e, found, err)
 	}
 	v := readIndex(t, p)
 	es := v["entries"].([]any)
@@ -54,31 +26,68 @@ func TestRemoveIndexEntryReturnsAndDropsEntry(t *testing.T) {
 	}
 }
 
-func TestRemoveIndexEntryMissingFileIsNotFound(t *testing.T) {
-	_, found, err := removeIndexEntry(filepath.Join(t.TempDir(), "sessions-index.json"), idA)
-	if err != nil || found {
-		t.Fatalf("%v %v", found, err)
-	}
-}
-
-func TestAddIndexEntryAppends(t *testing.T) {
-	p := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idB})
-	if err := addIndexEntry(p, map[string]any{"sessionId": idA}); err != nil {
-		t.Fatal(err)
-	}
-	es := readIndex(t, p)["entries"].([]any)
-	if len(es) != 2 || es[1].(map[string]any)["sessionId"] != idA {
-		t.Fatalf("%v", es)
-	}
-}
-
-func TestAddIndexEntryAbsentFileIsNoop(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "sessions-index.json")
-	if err := addIndexEntry(p, map[string]any{"sessionId": idA}); err != nil {
+func TestRemoveIndexEntryMissingFileIsNoop(t *testing.T) {
+	p := filepath.Join(t.TempDir(), indexFile)
+	if err := removeIndexEntry(p, idA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatalf("index created: %v", err)
+	}
+}
+
+func TestMoveIndexEntryRetargetsAndKeepsUnknownFields(t *testing.T) {
+	src := writeIndex(t, t.TempDir(),
+		map[string]any{"sessionId": idA, "summary": "keep me", "extra": 7.0},
+		map[string]any{"sessionId": idB})
+	dst := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idC})
+	added, err := moveIndexEntry(src, dst, idA, "/Users/alice/dst/x.jsonl", "/Users/alice/dst")
+	if err != nil || !added {
+		t.Fatalf("%v %v", added, err)
+	}
+	if es := readIndex(t, src)["entries"].([]any); len(es) != 1 || es[0].(map[string]any)["sessionId"] != idB {
+		t.Fatalf("src: %v", es)
+	}
+	es := readIndex(t, dst)["entries"].([]any)
+	e := es[1].(map[string]any)
+	if len(es) != 2 || e["sessionId"] != idA || e["summary"] != "keep me" || e["extra"] != 7.0 ||
+		e["fullPath"] != "/Users/alice/dst/x.jsonl" || e["projectPath"] != "/Users/alice/dst" {
+		t.Fatalf("dst: %v", es)
+	}
+}
+
+func TestMoveIndexEntryAbsentTargetStaysAbsent(t *testing.T) {
+	src := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idA})
+	dst := filepath.Join(t.TempDir(), indexFile)
+	added, err := moveIndexEntry(src, dst, idA, "f", "p")
+	if err != nil || added {
+		t.Fatalf("%v %v", added, err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("index created: %v", err)
+	}
+	if es := readIndex(t, src)["entries"].([]any); len(es) != 0 {
+		t.Fatalf("src: %v", es)
+	}
+}
+
+func TestMoveIndexEntryAbsentSourceIsNoop(t *testing.T) {
+	dst := writeIndex(t, t.TempDir())
+	added, err := moveIndexEntry(filepath.Join(t.TempDir(), indexFile), dst, idA, "f", "p")
+	if err != nil || added {
+		t.Fatalf("%v %v", added, err)
+	}
+}
+
+func TestMoveIndexEntryBrokenTargetWritesNothing(t *testing.T) {
+	src := writeIndex(t, t.TempDir(), map[string]any{"sessionId": idA})
+	dst := filepath.Join(t.TempDir(), indexFile)
+	writeFile(t, dst, "{broken")
+	if _, err := moveIndexEntry(src, dst, idA, "f", "p"); err == nil {
+		t.Fatal("expected error")
+	}
+	if es := readIndex(t, src)["entries"].([]any); len(es) != 1 {
+		t.Fatalf("src changed: %v", es)
 	}
 }
 
@@ -92,7 +101,7 @@ func TestWriteIndexFileReplacesAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	if err := addIndexEntry(p, map[string]any{"sessionId": idA}); err != nil {
+	if err := removeIndexEntry(p, idB); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := io.ReadAll(reader)

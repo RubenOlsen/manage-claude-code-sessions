@@ -103,8 +103,7 @@ func executeMove(p movePlan) (badLines int, err error) {
 	srcIndex := filepath.Join(p.SrcDir, indexFile)
 	dstIndex := filepath.Join(p.DstDir, indexFile)
 
-	entry, found, err := findIndexEntry(srcIndex, p.Session.ID)
-	if err != nil {
+	if _, _, err := readIndexFile(srcIndex); err != nil {
 		return 0, fmt.Errorf("source index: %w", err)
 	}
 	if _, _, err := readIndexFile(dstIndex); err != nil {
@@ -142,18 +141,10 @@ func executeMove(p movePlan) (badLines int, err error) {
 		}
 	}
 
-	if found {
-		entry["fullPath"] = dstFile
-		entry["projectPath"] = p.NewPath
-		if err := addIndexEntry(dstIndex, entry); err != nil {
-			cleanup()
-			return 0, fmt.Errorf("target index: %w", err)
-		}
-		addedToDst = true
-		if _, _, err := removeIndexEntry(srcIndex, p.Session.ID); err != nil {
-			cleanup()
-			return 0, fmt.Errorf("source index: %w", err)
-		}
+	addedToDst, err = moveIndexEntry(srcIndex, dstIndex, p.Session.ID, dstFile, p.NewPath)
+	if err != nil {
+		cleanup()
+		return 0, err
 	}
 
 	if err := os.Remove(p.Session.Path); err != nil {
@@ -162,50 +153,41 @@ func executeMove(p movePlan) (badLines int, err error) {
 	return badLines, os.RemoveAll(srcSide)
 }
 
-// writeRewritten writes the rewritten transcript to a temp file in p.DstDir, verifies it
-// and renames it to dstFile.
+// writeRewritten writes the rewritten transcript to dstFile atomically, verifying each line
+// as it goes; a failed check leaves dstFile unwritten.
 func writeRewritten(p movePlan, dstFile string) (badLines int, err error) {
 	in, err := os.Open(p.Session.Path)
 	if err != nil {
 		return 0, err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(p.DstDir, ".cms-*.jsonl")
-	if err != nil {
-		return 0, err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return 0, err
-	}
-	w := bufio.NewWriter(tmp)
-	var verr error
-	err = eachLine(in, func(line []byte) {
-		out, ok, rerr := rewriteLine(line, p.OldPath, p.NewPath)
-		if !ok {
-			badLines++
-		} else if rerr != nil {
-			verr = fmt.Errorf("verification failed: %w", rerr)
-		} else if !bytes.Equal(out, line) && !json.Valid(out) {
-			verr = fmt.Errorf("verification failed: a rewritten line is not valid JSON")
+	err = writeFileAtomic(dstFile, 0o600, func(f io.Writer) error {
+		w := bufio.NewWriter(f)
+		var verr error
+		err := eachLine(in, func(line []byte) {
+			out, ok, rerr := rewriteLine(line, p.OldPath, p.NewPath)
+			if !ok {
+				badLines++
+			} else if rerr != nil {
+				verr = fmt.Errorf("verification failed: %w", rerr)
+			} else if !bytes.Equal(out, line) && !json.Valid(out) {
+				verr = fmt.Errorf("verification failed: a rewritten line is not valid JSON")
+			}
+			w.Write(out)
+			w.WriteByte('\n')
+		})
+		if err != nil {
+			return err
 		}
-		w.Write(out)
-		w.WriteByte('\n')
+		if verr != nil {
+			return verr
+		}
+		return w.Flush()
 	})
-	if err == nil {
-		err = verr
-	}
-	if err == nil {
-		err = w.Flush()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
 	if err != nil {
 		return 0, err
 	}
-	return badLines, os.Rename(tmp.Name(), dstFile)
+	return badLines, nil
 }
 
 // runMove parses move's flags, shows the plan, asks, and moves.
