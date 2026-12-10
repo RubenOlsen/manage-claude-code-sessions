@@ -5,3 +5,6 @@ cms follows the Unix philosophy: no runtime guards for foot-guns. Document them 
 
 ## Homebrew is postponed
 Homebrew packaging is on hold. homebrew-core needs 225 stars / 90 forks / 90 watchers for self-submissions; a personal tap is the realistic route.
+
+## This repo is public
+No employer names, references to other private repos or folders, real usernames, paths, or session IDs/titles in committed files. Use invented examples (`/Users/alice/...`, made-up UUIDs) and self-contained instructions. Grep before committing.
