@@ -8,3 +8,6 @@ Homebrew packaging is on hold. homebrew-core needs 225 stars / 90 forks / 90 wat
 
 ## This repo is public
 No employer names, references to other private repos or folders, real usernames, paths, or session IDs/titles in committed files. Use invented examples (`/Users/alice/...`, made-up UUIDs) and self-contained instructions. Grep before committing.
+
+## Review fixes wait for approval
+When /simplify or another review skill says to apply fixes on its own, list the findings and recommended fixes first. Apply only what the maintainer approves.
